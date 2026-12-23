@@ -1,0 +1,21 @@
+{
+  "productName": "Xtended Sprite",
+  "version": "0.1.0",
+  "identifier": "one.xtended.spritedemo",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{
+      "label": "main",
+      "title": "Xtended",
+      "visible": false,
+      "width": 80, "height": 80,
+      "transparent": true, "decorations": false,
+      "alwaysOnTop": true, "shadow": false, "resizable": false
+    }],
+    "security": {
+      "csp": "default-src 'self'; media-src 'self'; img-src 'self' asset: http://asset.localhost; connect-src ipc: http://ipc.localhost 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'"
+    }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.png", "icons/icon.ico"] }
+}

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Xtended • Estados do agente</title>
+<link rel="stylesheet" href="style.css">
+<script defer src="atlas.js"></script>
+<script defer src="sprite.js"></script>
+<script defer src="sound.js"></script>
+<script defer src="app.js"></script>
+</head>
+<body>
+<main id="panel" hidden>
+<header><i></i><strong>Xtended</strong><span>simulação</span>
+<button id="fold" aria-label="Recolher painel" title="Recolher">−</button>
+<button id="close" aria-label="Fechar" title="Fechar">×</button></header>
+<section class="active">
+<canvas width="256" height="256" id="large" aria-hidden="true"></canvas>
+<div><small>Estado do agente</small><h1 id="label" aria-live="polite">Repouso</h1></div>
+</section>
+<nav id="options" aria-label="Simular estado"></nav>
+<section class="soundbar" aria-label="Áudio">
+<label><input id="sound" type="checkbox" checked> Som</label>
+<label for="volume">Volume</label><input id="volume" type="range" min="0" max="100" step="1" value="65">
+<output id="level" for="volume">65%</output>
+</section>
+<div id="notice" role="status" hidden></div>
+<footer><label><input id="reduced" type="checkbox"> Reduzir movimento</label>
+<button id="again" title="Reproduzir o estado atual">Repetir</button></footer>
+</main>
+<button id="agent" aria-label="Abrir Xtended" aria-expanded="false" aria-controls="panel"><canvas id="icon" width="256" height="256"></canvas></button>
+</body></html>

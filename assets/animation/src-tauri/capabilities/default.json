@@ -1,0 +1,6 @@
+{
+  "identifier": "main-capability",
+  "description": "Exibe os estados locais do Xtended e permite fechar a janela.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:window:allow-close"]
+}

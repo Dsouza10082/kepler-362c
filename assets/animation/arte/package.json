@@ -1,0 +1,8 @@
+{
+  "name": "xtended-sprite-art",
+  "private": true,
+  "dependencies": {
+    "sharp": "0.35.6",
+    "@napi-rs/canvas": "0.1.100"
+  }
+}

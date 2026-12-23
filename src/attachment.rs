@@ -1,0 +1,286 @@
+//! Clipboard input is read only after an explicit paste in Talk.
+use anyhow::{Context, Result, ensure};
+use bytes::Bytes;
+use objc2_app_kit::NSPasteboard;
+use objc2_foundation::{NSString, ns_string};
+use std::{
+    fs,
+    io::{Cursor, Read},
+    path::PathBuf,
+};
+
+const MAX_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BITMAP: usize = 64 * 1024 * 1024;
+pub const PREFIX: &str = "[Attachment] ";
+pub const SCREEN: &str = "[Screen] ";
+
+#[derive(Clone)]
+pub struct Attachment {
+    pub name: String,
+    pub mime: String,
+    pub bytes: Bytes,
+    screen: bool,
+}
+
+impl Attachment {
+    pub fn screen(png: Vec<u8>) -> Self {
+        Self {
+            name: "region.png".into(),
+            mime: "image/png".into(),
+            bytes: png.into(),
+            screen: true,
+        }
+    }
+
+    pub fn message(&self, prompt: &str) -> String {
+        if self.screen {
+            format!("{SCREEN}{prompt}")
+        } else {
+            format!("{PREFIX}{}\n{prompt}", self.name)
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self.mime.split('/').next() {
+            Some("audio") => "Audio",
+            Some("image") => "Image",
+            _ => "File",
+        }
+    }
+
+    pub fn summary(&self) -> String {
+        let n = self.bytes.len();
+        let size = if n >= 1024 * 1024 {
+            format!("{:.1} MiB", n as f64 / 1048576.)
+        } else if n >= 1024 {
+            format!("{:.1} KiB", n as f64 / 1024.)
+        } else {
+            format!("{n} B")
+        };
+        format!("{}  ·  {size}", self.kind())
+    }
+
+    fn new(name: &str, mime: &str, data: Vec<u8>) -> Result<Self> {
+        ensure!(!data.is_empty(), "This file is empty.");
+        ensure!(data.len() <= MAX_BYTES, "Choose a file up to 16 MiB.");
+        let name = name.replace(
+            |c: char| c.is_control() || matches!(c, '/' | '\\' | '"' | '\u{202e}'),
+            "_",
+        );
+        Ok(Self {
+            name,
+            mime: mime.into(),
+            bytes: data.into(),
+            screen: false,
+        })
+    }
+}
+
+/// File contents and image decoding are handled off the UI thread.
+pub enum Source {
+    File(PathBuf),
+    Data(&'static str, &'static str, Vec<u8>),
+}
+
+const TYPES: &[(&str, &str, &str)] = &[
+    ("public.png", "clipboard.png", "image/png"),
+    ("public.jpeg", "clipboard.jpg", "image/jpeg"),
+    ("public.tiff", "clipboard.tiff", "image/tiff"),
+    ("com.compuserve.gif", "clipboard.gif", "image/gif"),
+    ("public.heic", "clipboard.heic", "image/heic"),
+    ("com.microsoft.waveform-audio", "clipboard.wav", "audio/wav"),
+    ("public.wav", "clipboard.wav", "audio/wav"),
+    ("public.mp3", "clipboard.mp3", "audio/mpeg"),
+    ("public.mpeg-4-audio", "clipboard.m4a", "audio/mp4"),
+    ("com.apple.m4a-audio", "clipboard.m4a", "audio/mp4"),
+    ("public.aiff-audio", "clipboard.aiff", "audio/aiff"),
+    ("com.apple.coreaudio-format", "clipboard.caf", "audio/x-caf"),
+    ("org.xiph.flac", "clipboard.flac", "audio/flac"),
+    (
+        "public.audio",
+        "clipboard.audio",
+        "application/octet-stream",
+    ),
+];
+
+pub fn clipboard(board: &NSPasteboard) -> Result<Option<Source>> {
+    let Some(items) = board.pasteboardItems() else {
+        return Ok(None);
+    };
+    let Some(item) = items.firstObject() else {
+        return Ok(None);
+    };
+    if let Some(value) = item.stringForType(ns_string!("public.file-url")) {
+        ensure!(items.len() == 1, "Paste one file per message.");
+        let url = url::Url::parse(&value.to_string()).context("Invalid file URL.")?;
+        ensure!(url.scheme() == "file", "Copy a local file from Finder.");
+        let path = url
+            .to_file_path()
+            .map_err(|_| anyhow::anyhow!("Copy a local file from Finder."))?;
+        return Ok(Some(Source::File(path)));
+    }
+    let types = item.types();
+    for &(uti, name, mime) in TYPES {
+        let key = NSString::from_str(uti);
+        if !types.containsObject(&key) {
+            continue;
+        }
+        ensure!(items.len() == 1, "Paste one item per message.");
+        let data = item
+            .dataForType(&key)
+            .context("Clipboard data unavailable.")?;
+        let limit = if mime == "image/tiff" {
+            MAX_BITMAP
+        } else {
+            MAX_BYTES
+        };
+        ensure!(
+            data.length() <= limit,
+            "Clipboard item is too large. Choose a smaller file."
+        );
+        return Ok(Some(Source::Data(name, mime, data.to_vec())));
+    }
+    Ok(None)
+}
+
+fn decode(data: &[u8]) -> Result<image::DynamicImage> {
+    let mut reader = image::ImageReader::new(Cursor::new(data)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    limits.max_alloc = Some(128 * 1024 * 1024);
+    reader.limits(limits);
+    Ok(reader.decode()?)
+}
+
+pub struct Preview {
+    pub file: Attachment,
+    pub thumbnail: Option<eframe::egui::ColorImage>,
+}
+
+impl Source {
+    pub fn load(self) -> Result<Preview> {
+        let file = match self {
+            Self::File(path) => {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .context("Invalid file name.")?;
+                let meta = fs::symlink_metadata(&path).context("Cannot access the copied file.")?;
+                ensure!(meta.is_file(), "Copy one regular file from Finder.");
+                ensure!(
+                    meta.len() <= MAX_BYTES as u64,
+                    "Choose a file up to 16 MiB."
+                );
+                let mut bytes = Vec::new();
+                fs::File::open(&path)
+                    .context("Cannot open the copied file.")?
+                    .take(MAX_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)?;
+                let mime = mime_guess::from_path(&path).first_or_octet_stream();
+                Attachment::new(name, mime.essence_str(), bytes)?
+            }
+            Self::Data(_, "image/tiff", data) => {
+                let png = crate::screen::encode(
+                    decode(&data).context("Could not decode the clipboard image.")?,
+                )?;
+                Attachment::new("clipboard.png", "image/png", png)?
+            }
+            Self::Data(name, "application/octet-stream", data) => {
+                let (name, mime) = if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WAVE")
+                {
+                    ("clipboard.wav", "audio/wav")
+                } else if data.starts_with(b"ID3") {
+                    ("clipboard.mp3", "audio/mpeg")
+                } else if data.starts_with(b"fLaC") {
+                    ("clipboard.flac", "audio/flac")
+                } else if data.get(4..8) == Some(b"ftyp") {
+                    ("clipboard.m4a", "audio/mp4")
+                } else {
+                    (name, "audio/octet-stream")
+                };
+                Attachment::new(name, mime, data)?
+            }
+            Self::Data(name, mime, data) => Attachment::new(name, mime, data)?,
+        };
+        let thumbnail = if file.kind() == "Image" {
+            decode(&file.bytes).ok().map(|img| {
+                let img = img.thumbnail(128, 128).to_rgba8();
+                eframe::egui::ColorImage::from_rgba_unmultiplied(
+                    [img.width() as usize, img.height() as usize],
+                    img.as_raw(),
+                )
+            })
+        } else {
+            None
+        };
+        Ok(Preview { file, thumbnail })
+    }
+}
+
+#[test]
+fn mac_pasteboard_file_png_audio_and_text() -> Result<()> {
+    use objc2_foundation::NSData;
+    // Use a private board so a test can never overwrite the user's clipboard.
+    let board = NSPasteboard::pasteboardWithUniqueName();
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("notes 1.txt");
+    fs::write(&path, "hello")?;
+    let url = url::Url::from_file_path(&path).unwrap();
+    board.clearContents();
+    assert!(board.setString_forType(
+        &NSString::from_str(url.as_str()),
+        ns_string!("public.file-url")
+    ));
+    let doc = clipboard(&board)?.unwrap().load()?.file;
+    assert_eq!(doc.name, "notes 1.txt");
+    assert_eq!(doc.mime, "text/plain");
+    assert_eq!(doc.bytes, "hello");
+    assert_eq!(
+        doc.message("summarize"),
+        "[Attachment] notes 1.txt\nsummarize"
+    );
+    for (uti, bytes, kind) in [
+        (
+            "public.png",
+            include_bytes!("../assets/animation/src-tauri/icons/icon.png").as_slice(),
+            "Image",
+        ),
+        (
+            "com.microsoft.waveform-audio",
+            include_bytes!("../assets/animation/ui/audio/alerta.wav").as_slice(),
+            "Audio",
+        ),
+    ] {
+        board.clearContents();
+        assert!(board.setData_forType(Some(&NSData::with_bytes(bytes)), &NSString::from_str(uti)));
+        let preview = clipboard(&board)?.unwrap().load()?;
+        assert_eq!(preview.file.kind(), kind);
+        assert_eq!(&preview.file.bytes[..], bytes);
+        assert_eq!(preview.thumbnail.is_some(), kind == "Image");
+    }
+    board.clearContents();
+    assert!(board.setString_forType(
+        ns_string!("Ordinary text"),
+        ns_string!("public.utf8-plain-text")
+    ));
+    assert!(clipboard(&board)?.is_none());
+    board.clearContents();
+    Ok(())
+}
+
+#[test]
+fn rejects_empty_oversized_and_indirect_files() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().join("test.bin");
+    let file = fs::File::create(&path)?;
+    assert!(Source::File(path.clone()).load().is_err());
+    file.set_len(MAX_BYTES as u64 + 1)?;
+    assert!(Source::File(path.clone()).load().is_err());
+    file.set_len(10)?;
+    let link = folder.path().join("link.bin");
+    std::os::unix::fs::symlink(path, &link)?;
+    assert!(Source::File(link).load().is_err());
+    assert!(Source::File(folder.path().into()).load().is_err());
+    Ok(())
+}

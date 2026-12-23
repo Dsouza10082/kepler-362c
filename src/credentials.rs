@@ -1,0 +1,37 @@
+use anyhow::{Context, Result, ensure};
+use xt_model::credentials::Secret;
+
+fn entry() -> Result<keyring::Entry> {
+    Ok(keyring::Entry::new("ai.tacflow.kepler-362c", "Kepler")?)
+}
+
+pub fn save(key: &str) -> Result<()> {
+    let key = key.trim();
+    ensure!(
+        !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()),
+        "Invalid API key."
+    );
+    entry()?
+        .set_password(key)
+        .context("Could not save the key in Keychain")
+}
+
+pub fn remove() -> Result<()> {
+    match entry()?.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn read() -> Result<Secret> {
+    match entry()?.get_password() {
+        Ok(key) => Ok(Secret::new(key)),
+        Err(keyring::Error::NoEntry) => Ok(Secret::new(
+            std::env::var("KEPLER_API_KEY")
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .context("Add your API key in Settings.")?,
+        )),
+        Err(e) => Err(e.into()),
+    }
+}
