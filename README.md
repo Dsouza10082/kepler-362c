@@ -196,9 +196,9 @@ Known limits: the mascot does not follow you across virtual desktops, and with m
 
 ### Build on Windows
 
-Use Rust 1.100.0 for `x86_64-pc-windows-gnu`, MinGW-w64 and Go 1.27.4. Visual Studio Build Tools are not needed. Windows needs two changes that are not in the upstream checkouts.
+Use Rust 1.100.0 for `x86_64-pc-windows-gnu`, MinGW-w64 and Go 1.27.4. Visual Studio Build Tools are not needed. Windows needs these two folders.
 
-1. `..\..\TACFLOW\xtended_agent` on the `kepler-windows` branch. It ports `xt-storage` and `xt-runtime` to Windows and adds the `xt-platform` crate.
+1. `..\..\TACFLOW\xtended_agent` on `main` at `0a81d6b` or later, which added Windows support to `xt-storage` and `xt-runtime`.
 2. `..\..\TACFLOW\tac-db` created from the Xtended Windows engine tree and patches.
 
 ```powershell
