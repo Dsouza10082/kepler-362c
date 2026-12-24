@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod agent;
 mod applications;
 mod attachment;
@@ -14,6 +16,7 @@ mod login;
 mod markdown;
 mod mascot;
 mod memory;
+mod platform;
 mod project;
 mod screen;
 mod shell;
@@ -26,6 +29,8 @@ use anyhow::{Context, Result, bail};
 
 fn main() -> Result<()> {
     if let Some(arg) = std::env::args().nth(1) {
+        #[cfg(windows)]
+        kepler_win::attach_parent_console();
         match arg.as_str() {
             "--login-status" => println!("{}", login::status()),
             "--enable-login" => println!("{}", login::configure(true)?),
@@ -39,7 +44,7 @@ fn main() -> Result<()> {
                 let mut key = String::new();
                 std::io::stdin().read_line(&mut key)?;
                 credentials::save(&key)?;
-                println!("Saved to Keychain.");
+                println!("Saved to {}.", platform::KEY_STORE);
             }
             "--check" => println!(
                 "{}",

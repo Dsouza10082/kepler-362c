@@ -54,9 +54,7 @@ fn validate(name: &str) -> Result<()> {
 }
 
 pub fn repository(folder: &Path) -> Result<std::path::PathBuf> {
-    let root = folder
-        .canonicalize()
-        .context("Select a repository folder.")?;
+    let root = crate::platform::canonical(folder).context("Select a repository folder.")?;
     ensure!(
         root.join(".git").try_exists()?,
         "Select the repository root containing .git."
@@ -64,31 +62,70 @@ pub fn repository(folder: &Path) -> Result<std::path::PathBuf> {
     Ok(root)
 }
 
+/// Git with no configuration or hooks from outside the repository.
+#[cfg(unix)]
+fn git(root: &Path) -> Result<Command> {
+    let mut command = Command::new("/usr/bin/git");
+    command
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["-c", "core.hooksPath=/dev/null"]);
+    Ok(command)
+}
+
+#[cfg(windows)]
+fn git(root: &Path) -> Result<Command> {
+    use std::os::windows::process::CommandExt;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let standard =
+        std::env::var_os("ProgramFiles").map(|dir| std::path::PathBuf::from(dir).join(r"Git\cmd"));
+    // Absolute folders only, so a git.exe inside the repository is never picked up.
+    let folder = std::env::split_paths(&path)
+        .chain(standard)
+        .find(|dir| dir.is_absolute() && dir.join("git.exe").is_file())
+        .context("Install Git for Windows to work with branches.")?;
+    let mut command = Command::new(folder.join("git.exe"));
+    command
+        .current_dir(root)
+        .env_clear()
+        .env("PATH", &folder)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "NUL")
+        .args(["-c", "core.hooksPath=NUL"])
+        .creation_flags(crate::platform::NO_WINDOW);
+    for name in ["SystemRoot", "TEMP", "TMP", "USERPROFILE"] {
+        if let Some(value) = std::env::var_os(name) {
+            command.env(name, value);
+        }
+    }
+    Ok(command)
+}
+
+/// Git for Windows prints the root with forward slashes.
+fn is_root(shown: &str, root: &Path) -> bool {
+    if cfg!(windows) {
+        crate::platform::canonical(Path::new(shown)).is_ok_and(|path| path == root)
+    } else {
+        shown == root.to_string_lossy()
+    }
+}
+
 pub fn create(folder: &Path, name: &str) -> Result<String> {
     validate(name)?;
     let root = repository(folder)?;
-    let run = |args: &[&str]| {
-        Command::new("/usr/bin/git")
-            .current_dir(&root)
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+    let run = |args: &[&str]| -> Result<std::process::Output> {
+        Ok(git(&root)?
             .env("GIT_TERMINAL_PROMPT", "0")
-            .args([
-                "--no-pager",
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "core.fsmonitor=false",
-            ])
+            .args(["--no-pager", "-c", "core.fsmonitor=false"])
             .args(args)
-            .output()
+            .output()?)
     };
     let top = run(&["rev-parse", "--show-toplevel"])?;
     ensure!(
-        top.status.success()
-            && String::from_utf8_lossy(&top.stdout).trim_end() == root.to_string_lossy(),
+        top.status.success() && is_root(String::from_utf8_lossy(&top.stdout).trim_end(), &root),
         "Select the Git working tree root."
     );
     let head = run(&["rev-parse", "--verify", "HEAD"])?;
@@ -143,18 +180,9 @@ fn creates_only_a_new_local_branch() -> Result<()> {
 
 #[cfg(test)]
 pub fn test_git(root: &Path, args: &[&str]) -> std::process::Output {
-    Command::new("/usr/bin/git")
-        .current_dir(root)
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "commit.gpgsign=false",
-        ])
+    git(root)
+        .unwrap()
+        .args(["-c", "commit.gpgsign=false"])
         .args(args)
         .output()
         .unwrap()

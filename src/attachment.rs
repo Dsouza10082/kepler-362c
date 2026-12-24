@@ -1,8 +1,6 @@
 //! Clipboard input is read only after an explicit paste in Talk.
 use anyhow::{Context, Result, ensure};
 use bytes::Bytes;
-use objc2_app_kit::NSPasteboard;
-use objc2_foundation::{NSString, ns_string};
 use std::{
     fs,
     io::{Cursor, Read},
@@ -86,65 +84,278 @@ pub enum Source {
     Data(&'static str, &'static str, Vec<u8>),
 }
 
-const TYPES: &[(&str, &str, &str)] = &[
-    ("public.png", "clipboard.png", "image/png"),
-    ("public.jpeg", "clipboard.jpg", "image/jpeg"),
-    ("public.tiff", "clipboard.tiff", "image/tiff"),
-    ("com.compuserve.gif", "clipboard.gif", "image/gif"),
-    ("public.heic", "clipboard.heic", "image/heic"),
-    ("com.microsoft.waveform-audio", "clipboard.wav", "audio/wav"),
-    ("public.wav", "clipboard.wav", "audio/wav"),
-    ("public.mp3", "clipboard.mp3", "audio/mpeg"),
-    ("public.mpeg-4-audio", "clipboard.m4a", "audio/mp4"),
-    ("com.apple.m4a-audio", "clipboard.m4a", "audio/mp4"),
-    ("public.aiff-audio", "clipboard.aiff", "audio/aiff"),
-    ("com.apple.coreaudio-format", "clipboard.caf", "audio/x-caf"),
-    ("org.xiph.flac", "clipboard.flac", "audio/flac"),
-    (
-        "public.audio",
-        "clipboard.audio",
-        "application/octet-stream",
-    ),
-];
+#[cfg(target_os = "macos")]
+pub use mac::from_system_clipboard;
+#[cfg(windows)]
+pub use windows::from_system_clipboard;
 
-pub fn clipboard(board: &NSPasteboard) -> Result<Option<Source>> {
-    let Some(items) = board.pasteboardItems() else {
-        return Ok(None);
-    };
-    let Some(item) = items.firstObject() else {
-        return Ok(None);
-    };
-    if let Some(value) = item.stringForType(ns_string!("public.file-url")) {
-        ensure!(items.len() == 1, "Paste one file per message.");
-        let url = url::Url::parse(&value.to_string()).context("Invalid file URL.")?;
-        ensure!(url.scheme() == "file", "Copy a local file from Finder.");
-        let path = url
-            .to_file_path()
-            .map_err(|_| anyhow::anyhow!("Copy a local file from Finder."))?;
-        return Ok(Some(Source::File(path)));
-    }
-    let types = item.types();
-    for &(uti, name, mime) in TYPES {
-        let key = NSString::from_str(uti);
-        if !types.containsObject(&key) {
-            continue;
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{MAX_BITMAP, MAX_BYTES, Source};
+    use anyhow::{Context, Result, ensure};
+    use objc2_app_kit::NSPasteboard;
+    use objc2_foundation::{NSString, ns_string};
+
+    const TYPES: &[(&str, &str, &str)] = &[
+        ("public.png", "clipboard.png", "image/png"),
+        ("public.jpeg", "clipboard.jpg", "image/jpeg"),
+        ("public.tiff", "clipboard.tiff", "image/tiff"),
+        ("com.compuserve.gif", "clipboard.gif", "image/gif"),
+        ("public.heic", "clipboard.heic", "image/heic"),
+        ("com.microsoft.waveform-audio", "clipboard.wav", "audio/wav"),
+        ("public.wav", "clipboard.wav", "audio/wav"),
+        ("public.mp3", "clipboard.mp3", "audio/mpeg"),
+        ("public.mpeg-4-audio", "clipboard.m4a", "audio/mp4"),
+        ("com.apple.m4a-audio", "clipboard.m4a", "audio/mp4"),
+        ("public.aiff-audio", "clipboard.aiff", "audio/aiff"),
+        ("com.apple.coreaudio-format", "clipboard.caf", "audio/x-caf"),
+        ("org.xiph.flac", "clipboard.flac", "audio/flac"),
+        (
+            "public.audio",
+            "clipboard.audio",
+            "application/octet-stream",
+        ),
+    ];
+
+    pub fn clipboard(board: &NSPasteboard) -> Result<Option<Source>> {
+        let Some(items) = board.pasteboardItems() else {
+            return Ok(None);
+        };
+        let Some(item) = items.firstObject() else {
+            return Ok(None);
+        };
+        if let Some(value) = item.stringForType(ns_string!("public.file-url")) {
+            ensure!(items.len() == 1, "Paste one file per message.");
+            let url = url::Url::parse(&value.to_string()).context("Invalid file URL.")?;
+            ensure!(url.scheme() == "file", "Copy a local file from Finder.");
+            let path = url
+                .to_file_path()
+                .map_err(|_| anyhow::anyhow!("Copy a local file from Finder."))?;
+            return Ok(Some(Source::File(path)));
         }
-        ensure!(items.len() == 1, "Paste one item per message.");
-        let data = item
-            .dataForType(&key)
-            .context("Clipboard data unavailable.")?;
-        let limit = if mime == "image/tiff" {
-            MAX_BITMAP
-        } else {
-            MAX_BYTES
+        let types = item.types();
+        for &(uti, name, mime) in TYPES {
+            let key = NSString::from_str(uti);
+            if !types.containsObject(&key) {
+                continue;
+            }
+            ensure!(items.len() == 1, "Paste one item per message.");
+            let data = item
+                .dataForType(&key)
+                .context("Clipboard data unavailable.")?;
+            let limit = if mime == "image/tiff" {
+                MAX_BITMAP
+            } else {
+                MAX_BYTES
+            };
+            ensure!(
+                data.length() <= limit,
+                "Clipboard item is too large. Choose a smaller file."
+            );
+            return Ok(Some(Source::Data(name, mime, data.to_vec())));
+        }
+        Ok(None)
+    }
+
+    pub fn from_system_clipboard() -> Result<Option<Source>> {
+        clipboard(&NSPasteboard::generalPasteboard())
+    }
+
+    #[test]
+    fn mac_pasteboard_file_png_audio_and_text() -> Result<()> {
+        use objc2_foundation::NSData;
+        use std::fs;
+        // Use a private board so a test can never overwrite the user's clipboard.
+        let board = NSPasteboard::pasteboardWithUniqueName();
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("notes 1.txt");
+        fs::write(&path, "hello")?;
+        let url = url::Url::from_file_path(&path).unwrap();
+        board.clearContents();
+        assert!(board.setString_forType(
+            &NSString::from_str(url.as_str()),
+            ns_string!("public.file-url")
+        ));
+        let doc = clipboard(&board)?.unwrap().load()?.file;
+        assert_eq!(doc.name, "notes 1.txt");
+        assert_eq!(doc.mime, "text/plain");
+        assert_eq!(doc.bytes, "hello");
+        assert_eq!(
+            doc.message("summarize"),
+            "[Attachment] notes 1.txt\nsummarize"
+        );
+        for (uti, bytes, kind) in [
+            (
+                "public.png",
+                include_bytes!("../assets/animation/src-tauri/icons/icon.png").as_slice(),
+                "Image",
+            ),
+            (
+                "com.microsoft.waveform-audio",
+                include_bytes!("../assets/animation/ui/audio/alerta.wav").as_slice(),
+                "Audio",
+            ),
+        ] {
+            board.clearContents();
+            assert!(
+                board.setData_forType(Some(&NSData::with_bytes(bytes)), &NSString::from_str(uti))
+            );
+            let preview = clipboard(&board)?.unwrap().load()?;
+            assert_eq!(preview.file.kind(), kind);
+            assert_eq!(&preview.file.bytes[..], bytes);
+            assert_eq!(preview.thumbnail.is_some(), kind == "Image");
+        }
+        board.clearContents();
+        assert!(board.setString_forType(
+            ns_string!("Ordinary text"),
+            ns_string!("public.utf8-plain-text")
+        ));
+        assert!(clipboard(&board)?.is_none());
+        board.clearContents();
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use super::{MAX_BITMAP, MAX_BYTES, Source};
+    use anyhow::{Context, Result, ensure};
+    use clipboard_win::{formats, get_clipboard, is_format_avail, raw::register_format};
+    use std::path::PathBuf;
+
+    /// `CF_UNICODETEXT` and `CF_DIB`.
+    const TEXT: u32 = 13;
+    const DIB: u32 = 8;
+
+    /// What is on the clipboard, read without keeping it open.
+    #[derive(Default)]
+    struct Board {
+        files: Vec<PathBuf>,
+        text: bool,
+        png: Option<Vec<u8>>,
+        bitmap: Option<Vec<u8>>,
+        wave: Option<Vec<u8>>,
+    }
+
+    fn raw(format: u32) -> Option<Vec<u8>> {
+        is_format_avail(format)
+            .then(|| get_clipboard::<Vec<u8>, _>(formats::RawData(format)).ok())
+            .flatten()
+    }
+
+    fn choose(board: Board) -> Result<Option<Source>> {
+        if !board.files.is_empty() {
+            ensure!(board.files.len() == 1, "Paste one file per message.");
+            return Ok(board.files.into_iter().next().map(Source::File));
+        }
+        // Text goes to the editor, even when an app also offers a picture of it.
+        if board.text {
+            return Ok(None);
+        }
+        let found = [
+            (board.png, "clipboard.png", "image/png", MAX_BYTES),
+            (board.bitmap, "clipboard.png", "image/png", MAX_BITMAP),
+            (board.wave, "clipboard.wav", "audio/wav", MAX_BYTES),
+        ]
+        .into_iter()
+        .find_map(|(data, name, mime, limit)| data.map(|data| (data, name, mime, limit)));
+        let Some((data, name, mime, limit)) = found else {
+            return Ok(None);
         };
         ensure!(
-            data.length() <= limit,
+            data.len() <= limit,
             "Clipboard item is too large. Choose a smaller file."
         );
-        return Ok(Some(Source::Data(name, mime, data.to_vec())));
+        Ok(Some(Source::Data(name, mime, data)))
     }
-    Ok(None)
+
+    pub fn from_system_clipboard() -> Result<Option<Source>> {
+        let files = if is_format_avail(formats::CF_HDROP) {
+            get_clipboard::<Vec<PathBuf>, _>(formats::FileList)
+                .context("Clipboard data unavailable.")?
+        } else {
+            Vec::new()
+        };
+        let text = is_format_avail(TEXT);
+        let png = register_format("PNG").and_then(|format| raw(format.get()));
+        // Decode a plain bitmap only when nothing better is there.
+        let bitmap = if files.is_empty() && !text && png.is_none() && is_format_avail(DIB) {
+            Some(crate::screen::paste()?)
+        } else {
+            None
+        };
+        choose(Board {
+            files,
+            text,
+            png,
+            bitmap,
+            wave: raw(formats::CF_WAVE),
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn name(board: Board) -> Option<String> {
+            match choose(board).unwrap()? {
+                Source::File(path) => Some(path.display().to_string()),
+                Source::Data(name, mime, _) => Some(format!("{name} {mime}")),
+            }
+        }
+
+        #[test]
+        fn prefers_files_then_leaves_text_then_takes_media() {
+            let data = || Some(vec![1]);
+            assert_eq!(
+                name(Board {
+                    files: vec!["a.txt".into()],
+                    text: true,
+                    png: data(),
+                    ..Default::default()
+                }),
+                Some("a.txt".into())
+            );
+            assert_eq!(
+                name(Board {
+                    text: true,
+                    png: data(),
+                    ..Default::default()
+                }),
+                None
+            );
+            assert_eq!(
+                name(Board {
+                    png: data(),
+                    wave: data(),
+                    ..Default::default()
+                }),
+                Some("clipboard.png image/png".into())
+            );
+            assert_eq!(
+                name(Board {
+                    wave: data(),
+                    ..Default::default()
+                }),
+                Some("clipboard.wav audio/wav".into())
+            );
+            assert_eq!(name(Board::default()), None);
+        }
+
+        #[test]
+        fn refuses_several_files_and_oversized_data() {
+            let two = Board {
+                files: vec!["a".into(), "b".into()],
+                ..Default::default()
+            };
+            assert!(choose(two).is_err());
+            let big = Board {
+                png: Some(vec![0; MAX_BYTES + 1]),
+                ..Default::default()
+            };
+            assert!(choose(big).is_err());
+        }
+    }
 }
 
 fn decode(data: &[u8]) -> Result<image::DynamicImage> {
@@ -223,57 +434,6 @@ impl Source {
 }
 
 #[test]
-fn mac_pasteboard_file_png_audio_and_text() -> Result<()> {
-    use objc2_foundation::NSData;
-    // Use a private board so a test can never overwrite the user's clipboard.
-    let board = NSPasteboard::pasteboardWithUniqueName();
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("notes 1.txt");
-    fs::write(&path, "hello")?;
-    let url = url::Url::from_file_path(&path).unwrap();
-    board.clearContents();
-    assert!(board.setString_forType(
-        &NSString::from_str(url.as_str()),
-        ns_string!("public.file-url")
-    ));
-    let doc = clipboard(&board)?.unwrap().load()?.file;
-    assert_eq!(doc.name, "notes 1.txt");
-    assert_eq!(doc.mime, "text/plain");
-    assert_eq!(doc.bytes, "hello");
-    assert_eq!(
-        doc.message("summarize"),
-        "[Attachment] notes 1.txt\nsummarize"
-    );
-    for (uti, bytes, kind) in [
-        (
-            "public.png",
-            include_bytes!("../assets/animation/src-tauri/icons/icon.png").as_slice(),
-            "Image",
-        ),
-        (
-            "com.microsoft.waveform-audio",
-            include_bytes!("../assets/animation/ui/audio/alerta.wav").as_slice(),
-            "Audio",
-        ),
-    ] {
-        board.clearContents();
-        assert!(board.setData_forType(Some(&NSData::with_bytes(bytes)), &NSString::from_str(uti)));
-        let preview = clipboard(&board)?.unwrap().load()?;
-        assert_eq!(preview.file.kind(), kind);
-        assert_eq!(&preview.file.bytes[..], bytes);
-        assert_eq!(preview.thumbnail.is_some(), kind == "Image");
-    }
-    board.clearContents();
-    assert!(board.setString_forType(
-        ns_string!("Ordinary text"),
-        ns_string!("public.utf8-plain-text")
-    ));
-    assert!(clipboard(&board)?.is_none());
-    board.clearContents();
-    Ok(())
-}
-
-#[test]
 fn rejects_empty_oversized_and_indirect_files() -> Result<()> {
     let folder = tempfile::tempdir()?;
     let path = folder.path().join("test.bin");
@@ -282,9 +442,14 @@ fn rejects_empty_oversized_and_indirect_files() -> Result<()> {
     file.set_len(MAX_BYTES as u64 + 1)?;
     assert!(Source::File(path.clone()).load().is_err());
     file.set_len(10)?;
+    #[cfg(unix)]
     let link = folder.path().join("link.bin");
-    std::os::unix::fs::symlink(path, &link)?;
-    assert!(Source::File(link).load().is_err());
+    // Creating a link on Windows needs a privilege, so only Unix checks that case.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&path, &link)?;
+        assert!(Source::File(link).load().is_err());
+    }
     assert!(Source::File(folder.path().into()).load().is_err());
     Ok(())
 }

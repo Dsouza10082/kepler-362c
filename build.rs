@@ -2,25 +2,9 @@ use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
-    // The ScreenCaptureKit bridge also works with standalone Command Line Tools.
-    // Ask xcrun for the actual toolchain instead of assuming an Xcode.app layout.
-    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
-    let swift = Command::new("xcrun")
-        .args(["--find", "swiftc"])
-        .output()
-        .expect("Install the macOS Command Line Tools");
-    assert!(
-        swift.status.success(),
-        "swiftc is required for ScreenCaptureKit"
-    );
-    let compiler = PathBuf::from(String::from_utf8(swift.stdout).unwrap().trim());
-    let libs = compiler
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .join("lib/swift/macosx");
-    println!("cargo:rustc-link-search=native={}", libs.display());
+    if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "macos") {
+        link_swift();
+    }
 
     println!("cargo:rerun-if-env-changed=KEPLER_STORAGE_REPO");
     let repo = env::var_os("KEPLER_STORAGE_REPO")
@@ -62,10 +46,15 @@ fn main() {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }
+    let mut build = Command::new("go");
+    build.current_dir(repo).args(["build", "-trimpath"]);
+    if env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        // A static engine with no C toolchain, without version stamps from a parent checkout.
+        build.env("CGO_ENABLED", "0").arg("-buildvcs=false");
+    }
     assert!(
-        Command::new("go")
-            .current_dir(repo)
-            .args(["build", "-trimpath", "-o"])
+        build
+            .arg("-o")
             .arg(&out)
             .arg("./cmd/tacdb")
             .status()
@@ -76,4 +65,26 @@ fn main() {
         "cargo:rustc-env=STORAGE_DIGEST={:x}",
         Sha256::digest(fs::read(out).unwrap())
     );
+}
+
+fn link_swift() {
+    // The ScreenCaptureKit bridge also works with standalone Command Line Tools.
+    // Ask xcrun for the actual toolchain instead of assuming an Xcode.app layout.
+    println!("cargo:rerun-if-env-changed=DEVELOPER_DIR");
+    let swift = Command::new("xcrun")
+        .args(["--find", "swiftc"])
+        .output()
+        .expect("Install the macOS Command Line Tools");
+    assert!(
+        swift.status.success(),
+        "swiftc is required for ScreenCaptureKit"
+    );
+    let compiler = PathBuf::from(String::from_utf8(swift.stdout).unwrap().trim());
+    let libs = compiler
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("lib/swift/macosx");
+    println!("cargo:rustc-link-search=native={}", libs.display());
 }

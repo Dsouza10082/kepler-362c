@@ -1,10 +1,9 @@
 //! Bounded, read-only project snapshots. No project binaries or scripts are run.
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
-use rustix::fs::{Mode, OFlags, openat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read, os::unix::fs::MetadataExt, path::Path, sync::LazyLock};
+use std::{fs::File, io::Read, path::Path, sync::LazyLock};
 
 const MAX_FILES: usize = 256;
 const MAX_FILE: u64 = 256 * 1024;
@@ -180,9 +179,29 @@ fn source(name: &str) -> bool {
     )
 }
 
+/// The selected folder, against which every read is checked again.
+#[cfg(unix)]
+pub type Root = File;
+#[cfg(windows)]
+pub type Root = std::path::PathBuf;
+
+#[cfg(unix)]
+pub fn root(path: &Path) -> std::io::Result<Root> {
+    File::open(path)
+}
+
+/// `path` must be canonical, as `platform::canonical` returns it.
+#[cfg(windows)]
+pub fn root(path: &Path) -> std::io::Result<Root> {
+    std::fs::read_dir(path)?;
+    Ok(path.to_owned())
+}
+
 // Re-open each component under the selected root. A symlink swapped in during
 // enumeration must not redirect a read. Reject hardlinks and non-regular files.
-fn open(root: &File, relative: &Path) -> Option<File> {
+#[cfg(unix)]
+fn open(root: &Root, relative: &Path) -> Option<File> {
+    use rustix::fs::{Mode, OFlags, openat};
     let mut file = root.try_clone().ok()?;
     for part in relative.components() {
         let std::path::Component::Normal(name) = part else {
@@ -200,11 +219,47 @@ fn open(root: &File, relative: &Path) -> Option<File> {
     Some(file)
 }
 
+// Open without following a final link, then ask where the open file really is. A link or
+// junction swapped into a parent folder leads somewhere else and is rejected.
+#[cfg(windows)]
+fn open(root: &Root, relative: &Path) -> Option<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    if !relative
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    let path = root.join(relative);
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(&path)
+        .ok()?;
+    if file.metadata().ok()?.is_symlink() {
+        return None;
+    }
+    let spelled = |p: &Path| p.to_string_lossy().replace('/', "\\").to_lowercase();
+    let real = crate::platform::simplified(kepler_win::final_path(&file).ok()?);
+    (spelled(&real) == spelled(&path)).then_some(file)
+}
+
+#[cfg(unix)]
+fn one_name(_: &File, meta: &std::fs::Metadata) -> bool {
+    std::os::unix::fs::MetadataExt::nlink(meta) == 1
+}
+
+#[cfg(windows)]
+fn one_name(file: &File, _: &std::fs::Metadata) -> bool {
+    kepler_win::link_count(file).is_ok_and(|links| links == 1)
+}
+
 /// The exact text of one file, for an edit that must match it.
-pub fn raw(root: &File, relative: &Path) -> Option<String> {
+pub fn raw(root: &Root, relative: &Path) -> Option<String> {
     let file = open(root, relative)?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_FILE {
+    if !meta.is_file() || !one_name(&file, &meta) || meta.len() > MAX_FILE {
         return None;
     }
     let mut text = String::new();
@@ -214,10 +269,10 @@ pub fn raw(root: &File, relative: &Path) -> Option<String> {
     usable.then_some(text)
 }
 
-fn read(root: &File, relative: &Path, budget: &mut u64) -> Option<String> {
+fn read(root: &Root, relative: &Path, budget: &mut u64) -> Option<String> {
     let file = open(root, relative)?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_FILE || meta.len() > *budget {
+    if !meta.is_file() || !one_name(&file, &meta) || meta.len() > MAX_FILE || meta.len() > *budget {
         return None;
     }
     let mut text = String::new();
@@ -280,12 +335,12 @@ fn compact(text: &str, limit: usize) -> String {
 }
 
 pub fn scan(path: &Path) -> Result<Import> {
-    let root = path.canonicalize().context("Project folder unavailable.")?;
+    let root = crate::platform::canonical(path).context("Project folder unavailable.")?;
     ensure!(
         root.is_dir() && root.parent().is_some() && dirs::home_dir().as_deref() != Some(&root),
         "Choose a project folder."
     );
-    let dir = File::open(&root).context(crate::folder::BLOCKED)?;
+    let dir = self::root(&root).context(crate::folder::BLOCKED)?;
     let name = root
         .file_name()
         .and_then(|n| n.to_str())
@@ -347,7 +402,9 @@ pub fn scan(path: &Path) -> Result<Import> {
             continue;
         };
         files.push(Section {
-            path: relative.to_string_lossy().into_owned(),
+            path: relative
+                .to_string_lossy()
+                .replace(std::path::MAIN_SEPARATOR, "/"),
             text,
         });
     }
@@ -455,7 +512,7 @@ pub fn context(document: &str, question: &str) -> Result<String> {
 
 #[test]
 fn filters_private_files_and_ranks_late_source() -> Result<()> {
-    use std::{fs, os::unix::fs::symlink};
+    use std::fs;
     let project = tempfile::tempdir()?;
     let root = project.path();
     assert!(scan(root).is_err());
@@ -475,8 +532,13 @@ fn filters_private_files_and_ranks_late_source() -> Result<()> {
     }
     let external = tempfile::tempdir()?;
     fs::write(external.path().join("outside.rs"), "excluded-data")?;
-    symlink(external.path(), root.join("linked"))?;
-    symlink(external.path().join("outside.rs"), root.join("link.rs"))?;
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(external.path(), root.join("linked"))?;
+        std::os::unix::fs::symlink(external.path().join("outside.rs"), root.join("link.rs"))?;
+    }
+    #[cfg(windows)]
+    crate::platform::junction(external.path(), &root.join("linked"));
     fs::hard_link(external.path().join("outside.rs"), root.join("other.rs"))?;
     fs::write(
         root.join("README.md"),

@@ -1,66 +1,285 @@
-use screencapturekit::{
-    cm::SCFrameStatus,
-    content_sharing_picker::{
-        SCContentSharingPicker as Picker, SCContentSharingPickerConfiguration,
-        SCContentSharingPickerMode, SCPickerEvent, SCPickerResult, SCPickerSubscription,
-    },
-    prelude::*,
-    screenshot_manager::CGImageExt,
-    stream::content_filter::SCShareableContentStyle,
-};
-use std::time::Duration;
-
 use anyhow::{Context, Result, ensure};
-use core_graphics::access::ScreenCaptureAccess;
 use image::{DynamicImage, RgbaImage};
-use std::{io::Cursor, process::Command};
+use std::io::Cursor;
 
-pub fn authorized() -> bool {
-    ScreenCaptureAccess.preflight()
-}
+#[cfg(target_os = "macos")]
+pub use mac::{WindowSelection, authorized, picker_available, select, settings};
+#[cfg(windows)]
+pub use windows::{WindowSelection, authorized, picker_available, select, settings};
 
-pub fn settings() -> Result<()> {
-    let status = Command::new("/usr/bin/open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-        .status()?;
-    ensure!(
-        status.success(),
-        "Open Privacy & Security in System Settings."
-    );
-    Ok(())
-}
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::encode;
+    use anyhow::{Context, Result, ensure};
+    use core_graphics::access::ScreenCaptureAccess;
+    use image::{DynamicImage, RgbaImage};
+    use screencapturekit::{
+        cm::SCFrameStatus,
+        content_sharing_picker::{
+            SCContentSharingPicker as Picker, SCContentSharingPickerConfiguration,
+            SCContentSharingPickerMode, SCPickerEvent, SCPickerResult, SCPickerSubscription,
+        },
+        prelude::*,
+        screenshot_manager::CGImageExt,
+        stream::content_filter::SCShareableContentStyle,
+    };
+    use std::{process::Command, time::Duration};
 
-pub fn select() -> Result<Option<Vec<u8>>> {
-    // Recheck at the point of use, even if the panel still shows an old grant.
-    with_access(authorized(), capture)
-}
-
-fn with_access<T>(allowed: bool, capture: impl FnOnce() -> Result<T>) -> Result<T> {
-    ensure!(
-        allowed,
-        "Direct region access is unavailable for this build. Choose a window or paste a screenshot."
-    );
-    capture()
-}
-
-fn capture() -> Result<Option<Vec<u8>>> {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("region.png");
-    let status = Command::new("/usr/sbin/screencapture")
-        .args(["-i", "-x", "-t", "png"])
-        .arg(&path)
-        .status()?;
-    if !path.try_exists()? && (status.success() || status.code() == Some(1)) {
-        return Ok(None);
+    pub fn authorized() -> bool {
+        ScreenCaptureAccess.preflight()
     }
-    ensure!(status.success(), "Capture failed. Try Paste screenshot.");
-    Ok(Some(encode(image::open(path)?)?))
+
+    pub fn settings() -> Result<()> {
+        let status = Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+            .status()?;
+        ensure!(
+            status.success(),
+            "Open Privacy & Security in System Settings."
+        );
+        Ok(())
+    }
+
+    pub fn select() -> Result<Option<Vec<u8>>> {
+        // Recheck at the point of use, even if the panel still shows an old grant.
+        with_access(authorized(), capture)
+    }
+
+    fn with_access<T>(allowed: bool, capture: impl FnOnce() -> Result<T>) -> Result<T> {
+        ensure!(
+            allowed,
+            "Direct region access is unavailable for this build. Choose a window or paste a screenshot."
+        );
+        capture()
+    }
+
+    fn capture() -> Result<Option<Vec<u8>>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("region.png");
+        let status = Command::new("/usr/sbin/screencapture")
+            .args(["-i", "-x", "-t", "png"])
+            .arg(&path)
+            .status()?;
+        if !path.try_exists()? && (status.success() || status.code() == Some(1)) {
+            return Ok(None);
+        }
+        ensure!(status.success(), "Capture failed. Try Paste screenshot.");
+        Ok(Some(encode(image::open(path)?)?))
+    }
+
+    #[test]
+    fn repeated_denials_never_start_capture() {
+        for _ in 0..3 {
+            assert!(with_access::<()>(false, || panic!("capture attempted")).is_err());
+        }
+        assert_eq!(with_access(true, || Ok(42)).unwrap(), 42);
+    }
+
+    pub fn picker_available() -> bool {
+        Picker::is_available()
+    }
+
+    // Keep the system picker active until its SCStream has stopped. A separate
+    // screenshot request asks macOS for a different, app-wide grant.
+    pub struct WindowSelection {
+        observer: SCPickerSubscription,
+        events: tokio::sync::mpsc::Receiver<SCPickerEvent>,
+    }
+
+    fn configuration() -> Result<SCContentSharingPickerConfiguration> {
+        let mut config = SCContentSharingPickerConfiguration::new()?;
+        config.set_allowed_picker_modes(&[SCContentSharingPickerMode::SingleWindow]);
+        config.set_allows_changing_selected_content(false);
+        Ok(config)
+    }
+
+    impl WindowSelection {
+        // Must run in the main-thread button handler.
+        pub fn present() -> Result<Self> {
+            ensure!(
+                picker_available(),
+                "Window selection needs macOS 14 or later."
+            );
+            Picker::set_default_configuration(&configuration()?)?;
+            let (tx, events) = tokio::sync::mpsc::channel(1);
+            let observer = Picker::add_observer(move |event| {
+                let _ = tx.try_send(event);
+            })?;
+            Picker::present_using_style(SCShareableContentStyle::Window)?;
+            Ok(Self { observer, events })
+        }
+
+        pub async fn preview(mut self) -> Result<Option<Vec<u8>>> {
+            let event = tokio::time::timeout(Duration::from_secs(120), self.events.recv())
+                .await
+                .context("Window selection timed out.")?
+                .context("Window selection ended.")?;
+            let picked = match event {
+                SCPickerEvent::Updated {
+                    result,
+                    stream: None,
+                } => result,
+                SCPickerEvent::Cancelled { .. } => return Ok(None),
+                _ => anyhow::bail!("Window selection failed. Try Paste screenshot."),
+            };
+            let image = tokio::task::spawn_blocking(move || capture_frame(picked)).await?;
+            drop(self.observer);
+            Ok(Some(encode(image?)?))
+        }
+    }
+
+    fn capture_frame(picked: SCPickerResult) -> Result<DynamicImage> {
+        let filter = picked.filter();
+        ensure!(
+            filter.style()? == SCShareableContentStyle::Window,
+            "Choose one window."
+        );
+        let (w, h) = picked.pixel_size();
+        ensure!(w > 0 && h > 0, "The selected window is unavailable.");
+        let scale = (1920.0 / f64::from(w.max(h))).min(1.0);
+        let config = SCStreamConfiguration::new()
+            .with_width(((w as f64 * scale).round() as u32).max(1))
+            .with_height(((h as f64 * scale).round() as u32).max(1))
+            .with_pixel_format(PixelFormat::BGRA)
+            .with_captures_audio(false)
+            .with_shows_cursor(false)
+            .with_queue_depth(3);
+        let mut stream = SCStream::new(&filter, &config)?;
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let sent = std::sync::atomic::AtomicBool::new(false);
+        stream.add_output_handler(
+            move |frame: CMSampleBuffer, _| {
+                if frame.frame_status() != Some(SCFrameStatus::Complete)
+                    || frame.pixel_buffer().is_none()
+                {
+                    return;
+                }
+                if !sent.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                    let _ = tx.try_send(frame);
+                }
+            },
+            SCStreamOutputType::Screen,
+        )?;
+        stream
+            .start_capture()
+            .context("macOS could not share this window. Try Paste screenshot.")?;
+        // Always stop on timeout or a disconnected handler, before converting pixels.
+        let frame = rx.recv_timeout(Duration::from_secs(4));
+        stream
+            .stop_capture()
+            .context("Could not finish window selection.")?;
+        frame_image(frame.context("No window preview received. Try Paste screenshot.")?)
+    }
+
+    fn frame_image(frame: CMSampleBuffer) -> Result<DynamicImage> {
+        let image = frame
+            .cg_image()
+            .map_err(|_| anyhow::anyhow!("Could not convert the selected window."))?;
+        let pixels = RgbaImage::from_raw(
+            image.width().try_into()?,
+            image.height().try_into()?,
+            image.rgba_data()?,
+        )
+        .context("Incomplete window preview.")?;
+        Ok(DynamicImage::ImageRgba8(pixels))
+    }
+
+    #[test]
+    fn only_single_window_selection_is_enabled() -> Result<()> {
+        if picker_available() {
+            let config = configuration()?;
+            assert_eq!(
+                config.allowed_picker_modes(),
+                [SCContentSharingPickerMode::SingleWindow]
+            );
+            assert!(!config.allows_changing_selected_content());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn preview_from_one_native_video_frame() -> Result<()> {
+        use screencapturekit::cv::CVPixelBuffer;
+        let buffer = CVPixelBuffer::create(98, 62, u32::from_be_bytes(*b"BGRA")).unwrap();
+        let sample =
+            CMSampleBuffer::create_for_image_buffer(&buffer, CMTime::ZERO, CMTime::ZERO).unwrap();
+        let bytes = encode(frame_image(sample)?)?;
+        let preview = image::load_from_memory(&bytes)?;
+        assert_eq!((preview.width(), preview.height()), (98, 62));
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
+mod windows {
+    use anyhow::{Result, bail, ensure};
+    use clipboard_win::raw::seq_num;
+    use std::time::{Duration, Instant};
+
+    const WAIT: Duration = Duration::from_secs(45);
+
+    /// Windows asks no permission to use its own snipping overlay.
+    pub fn authorized() -> bool {
+        true
+    }
+
+    pub fn settings() -> Result<()> {
+        Ok(())
+    }
+
+    /// Opens the Windows region selector and takes the image it puts on the clipboard. The
+    /// overlay reports no cancellation, so an untouched clipboard ends the wait.
+    pub fn select() -> Result<Option<Vec<u8>>> {
+        let before = seq_num();
+        let status = crate::platform::explorer().arg("ms-screenclip:").status()?;
+        // Explorer exits with status 1 even when it starts the overlay.
+        ensure!(
+            status.code().is_some_and(|code| code <= 1),
+            "Capture failed. Try Paste screenshot."
+        );
+        let start = Instant::now();
+        let mut seen = before;
+        while start.elapsed() < WAIT {
+            std::thread::sleep(Duration::from_millis(200));
+            let now = seq_num();
+            if now != seen {
+                // The image can arrive a moment after the sequence number changes.
+                if let Ok(png) = super::paste() {
+                    return Ok(Some(png));
+                }
+                if start.elapsed() > Duration::from_secs(1) {
+                    seen = now;
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The snipping overlay already selects a single window.
+    pub fn picker_available() -> bool {
+        false
+    }
+
+    pub struct WindowSelection;
+
+    impl WindowSelection {
+        pub fn present() -> Result<Self> {
+            bail!("Choose Select region.")
+        }
+
+        pub async fn preview(self) -> Result<Option<Vec<u8>>> {
+            bail!("Choose Select region.")
+        }
+    }
 }
 
 pub fn paste() -> Result<Vec<u8>> {
-    let data = arboard::Clipboard::new()?
-        .get_image()
-        .context("Copy a screenshot with Control + Shift + Command + 4 first.")?;
+    let data = arboard::Clipboard::new()?.get_image().with_context(|| {
+        format!(
+            "Copy a screenshot with {} first.",
+            crate::platform::SCREENSHOT_KEYS
+        )
+    })?;
     from_clipboard(data)
 }
 
@@ -105,146 +324,4 @@ fn clipboard_is_validated_and_resized_for_preview() {
         })
         .is_err()
     );
-}
-
-#[test]
-fn repeated_denials_never_start_capture() {
-    for _ in 0..3 {
-        assert!(with_access::<()>(false, || panic!("capture attempted")).is_err());
-    }
-    assert_eq!(with_access(true, || Ok(42)).unwrap(), 42);
-}
-
-pub fn picker_available() -> bool {
-    Picker::is_available()
-}
-
-// Keep the system picker active until its SCStream has stopped. A separate
-// screenshot request asks macOS for a different, app-wide grant.
-pub struct WindowSelection {
-    observer: SCPickerSubscription,
-    events: tokio::sync::mpsc::Receiver<SCPickerEvent>,
-}
-
-fn configuration() -> Result<SCContentSharingPickerConfiguration> {
-    let mut config = SCContentSharingPickerConfiguration::new()?;
-    config.set_allowed_picker_modes(&[SCContentSharingPickerMode::SingleWindow]);
-    config.set_allows_changing_selected_content(false);
-    Ok(config)
-}
-
-impl WindowSelection {
-    // Must run in the main-thread button handler.
-    pub fn present() -> Result<Self> {
-        ensure!(
-            picker_available(),
-            "Window selection needs macOS 14 or later."
-        );
-        Picker::set_default_configuration(&configuration()?)?;
-        let (tx, events) = tokio::sync::mpsc::channel(1);
-        let observer = Picker::add_observer(move |event| {
-            let _ = tx.try_send(event);
-        })?;
-        Picker::present_using_style(SCShareableContentStyle::Window)?;
-        Ok(Self { observer, events })
-    }
-
-    pub async fn preview(mut self) -> Result<Option<Vec<u8>>> {
-        let event = tokio::time::timeout(Duration::from_secs(120), self.events.recv())
-            .await
-            .context("Window selection timed out.")?
-            .context("Window selection ended.")?;
-        let picked = match event {
-            SCPickerEvent::Updated {
-                result,
-                stream: None,
-            } => result,
-            SCPickerEvent::Cancelled { .. } => return Ok(None),
-            _ => anyhow::bail!("Window selection failed. Try Paste screenshot."),
-        };
-        let image = tokio::task::spawn_blocking(move || capture_frame(picked)).await?;
-        drop(self.observer);
-        Ok(Some(encode(image?)?))
-    }
-}
-
-fn capture_frame(picked: SCPickerResult) -> Result<DynamicImage> {
-    let filter = picked.filter();
-    ensure!(
-        filter.style()? == SCShareableContentStyle::Window,
-        "Choose one window."
-    );
-    let (w, h) = picked.pixel_size();
-    ensure!(w > 0 && h > 0, "The selected window is unavailable.");
-    let scale = (1920.0 / f64::from(w.max(h))).min(1.0);
-    let config = SCStreamConfiguration::new()
-        .with_width(((w as f64 * scale).round() as u32).max(1))
-        .with_height(((h as f64 * scale).round() as u32).max(1))
-        .with_pixel_format(PixelFormat::BGRA)
-        .with_captures_audio(false)
-        .with_shows_cursor(false)
-        .with_queue_depth(3);
-    let mut stream = SCStream::new(&filter, &config)?;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let sent = std::sync::atomic::AtomicBool::new(false);
-    stream.add_output_handler(
-        move |frame: CMSampleBuffer, _| {
-            if frame.frame_status() != Some(SCFrameStatus::Complete)
-                || frame.pixel_buffer().is_none()
-            {
-                return;
-            }
-            if !sent.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                let _ = tx.try_send(frame);
-            }
-        },
-        SCStreamOutputType::Screen,
-    )?;
-    stream
-        .start_capture()
-        .context("macOS could not share this window. Try Paste screenshot.")?;
-    // Always stop on timeout or a disconnected handler, before converting pixels.
-    let frame = rx.recv_timeout(Duration::from_secs(4));
-    stream
-        .stop_capture()
-        .context("Could not finish window selection.")?;
-    frame_image(frame.context("No window preview received. Try Paste screenshot.")?)
-}
-
-fn frame_image(frame: CMSampleBuffer) -> Result<DynamicImage> {
-    let image = frame
-        .cg_image()
-        .map_err(|_| anyhow::anyhow!("Could not convert the selected window."))?;
-    let pixels = RgbaImage::from_raw(
-        image.width().try_into()?,
-        image.height().try_into()?,
-        image.rgba_data()?,
-    )
-    .context("Incomplete window preview.")?;
-    Ok(DynamicImage::ImageRgba8(pixels))
-}
-
-#[test]
-fn only_single_window_selection_is_enabled() -> Result<()> {
-    if picker_available() {
-        let config = configuration()?;
-        assert_eq!(
-            config.allowed_picker_modes(),
-            [SCContentSharingPickerMode::SingleWindow]
-        );
-        assert!(!config.allows_changing_selected_content());
-    }
-    Ok(())
-}
-
-#[test]
-fn preview_from_one_native_video_frame() -> Result<()> {
-    use screencapturekit::cv::CVPixelBuffer;
-    let buffer = CVPixelBuffer::create(98, 62, u32::from_be_bytes(*b"BGRA")).unwrap();
-    let sample =
-        CMSampleBuffer::create_for_image_buffer(&buffer, CMTime::ZERO, CMTime::ZERO).unwrap();
-    let bytes = encode(frame_image(sample)?)?;
-    let preview = image::load_from_memory(&bytes)?;
-    assert_eq!((preview.width(), preview.height()), (98, 62));
-    Ok(())
 }

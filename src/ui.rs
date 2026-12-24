@@ -684,13 +684,15 @@ impl Desktop {
         if self.tab != Tab::Talk || !self.can_compose() {
             return;
         }
-        let board = objc2_app_kit::NSPasteboard::generalPasteboard();
-        match crate::attachment::clipboard(&board) {
+        match crate::attachment::from_system_clipboard() {
             Ok(None) => {
                 if button {
-                    self.notice =
+                    self.notice = if cfg!(windows) {
+                        "Copy a file in File Explorer, an image or an audio clip, then paste it here."
+                    } else {
                         "Copy a file from Finder, an image or an audio clip, then paste it here."
-                            .into();
+                    }
+                    .into();
                     self.error = false;
                 }
                 // Leave ordinary paste events untouched for the text editor.
@@ -962,7 +964,13 @@ impl Desktop {
                             } else if !project {
                                 "Confirm"
                             } else if approval.folder.is_some() {
-                                "Check Mac and folder"
+                                if cfg!(windows) {
+                                    "Check PC and folder"
+                                } else {
+                                    "Check Mac and folder"
+                                }
+                            } else if cfg!(windows) {
+                                "Check PC only"
                             } else {
                                 "Check Mac only"
                             };
@@ -1122,7 +1130,10 @@ impl Desktop {
                                 enabled,
                                 Button::new(label("Paste", 13., ACCENT)).frame(false),
                             )
-                            .on_hover_text("Paste a file, image or audio clip · ⌘V")
+                            .on_hover_text(format!(
+                                "Paste a file, image or audio clip · {}",
+                                crate::platform::PASTE_KEYS
+                            ))
                             .clicked()
                     {
                         self.start_paste(ctx, true);
@@ -1221,9 +1232,10 @@ impl Desktop {
                     ui.horizontal(|ui| {
                         ui.add_space(((ui.available_width() - 260.) / 2.).max(0.));
                         self.learn_button(ui);
-                        for (title, action) in
-                            [("Saved sources", "/sources"), ("Mac actions", "/mac")]
-                        {
+                        for (title, action) in [
+                            ("Saved sources", "/sources"),
+                            (crate::platform::ACTIONS, "/mac"),
+                        ] {
                             if ui
                                 .add_enabled(
                                     self.ready
@@ -1246,7 +1258,9 @@ impl Desktop {
                 self.mascot.show(ui, 52., self.prefs.reduced);
                 ui.label(label(self.mascot.mood.label(), 14., DIM));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    for (title, action) in [("Sources", "/sources"), ("Mac actions", "/mac")] {
+                    for (title, action) in
+                        [("Sources", "/sources"), (crate::platform::ACTIONS, "/mac")]
+                    {
                         if ui
                             .add_enabled(
                                 self.ready
@@ -1373,7 +1387,11 @@ impl Desktop {
                     });
                 }
                 ui.add_space(4.);
-                ui.label(label("Copy an area with Control + Shift + Command + 4.", 14., DIM));
+                ui.label(label(
+                    &format!("Copy an area with {}.", crate::platform::SCREENSHOT_KEYS),
+                    14.,
+                    DIM,
+                ));
                 if ui.add_enabled(enabled, button("Paste screenshot")).clicked() {
                     self.action(Action::PasteImage)
                 }
@@ -1629,7 +1647,12 @@ fn panel_gates_capture_and_previews_local_actions() {
             if matches!(approval.action, crate::desktop::LocalAction::Run(_, true)))
         );
     }
-    for request in ["Open Safari", "Abra a Calculadora"] {
+    let browser = if cfg!(windows) {
+        "Open Paint"
+    } else {
+        "Open Safari"
+    };
+    for request in [browser, "Abra a Calculadora"] {
         desktop.draft = request.into();
         desktop.send();
         assert!(
@@ -1668,7 +1691,9 @@ fn project_confirmation_runs_through_talk() {
         };
         let output = ctx.run(input, |ctx| app.panel(ctx));
         output.shapes.into_iter().find_map(|s| match s.shape {
-            epaint::Shape::Text(t) if t.galley.text() == "Check Mac only" => {
+            epaint::Shape::Text(t)
+                if t.galley.text() == "Check Mac only" || t.galley.text() == "Check PC only" =>
+            {
                 Some(t.visual_bounding_rect().center())
             }
             _ => None,
@@ -1696,10 +1721,13 @@ fn project_confirmation_runs_through_talk() {
     assert!(app.busy && app.confirm.is_none());
     wait(&mut app);
     let output = &app.history.last().unwrap().content;
+    let (version, disk, only) = if cfg!(windows) {
+        ("BuildNumber", "FreeGB", "PC only")
+    } else {
+        ("ProductVersion", "/bin/df", "Mac only")
+    };
     assert!(
-        output.contains("ProductVersion")
-            && output.contains("/bin/df")
-            && output.contains("Mac only"),
+        output.contains(version) && output.contains(disk) && output.contains(only),
         "{output}"
     );
 }
@@ -1910,7 +1938,7 @@ fn code_folder_runs_commands_and_applies_a_reviewed_change() -> anyhow::Result<(
     let ctx = Context::default();
     let data = tempfile::tempdir()?;
     let project = tempfile::tempdir()?;
-    let root = project.path().canonicalize()?;
+    let root = crate::platform::canonical(project.path())?;
     std::fs::write(root.join("main.rs"), "let limit = 3;\n")?;
     let mut app = Desktop::new(&ctx, data.path().to_owned());
     let wait = |app: &mut Desktop| {
@@ -1952,16 +1980,24 @@ fn code_folder_runs_commands_and_applies_a_reviewed_change() -> anyhow::Result<(
     assert_eq!(app.workspace.as_ref(), Some(&root));
     assert!(app.draft.is_empty() && !app.busy);
     // Any command runs in that folder, with shell syntax.
-    app.draft = "/run cat main.rs | tr a-z A-Z > upper.txt; pwd".into();
+    let (command, upper) = if cfg!(windows) {
+        (
+            "/run (Get-Content main.rs).ToUpper() | Set-Content upper.txt; (Get-Location).Path",
+            "LET LIMIT = 3;\r\n",
+        )
+    } else {
+        (
+            "/run cat main.rs | tr a-z A-Z > upper.txt; pwd",
+            "LET LIMIT = 3;\n",
+        )
+    };
+    app.draft = command.into();
     app.send();
     assert!(app.busy && app.stop.is_some());
     wait(&mut app);
     let output = &app.history.last().unwrap().content;
     assert!(output.starts_with(&root.display().to_string()) && output.contains("[exit 0"));
-    assert_eq!(
-        std::fs::read_to_string(root.join("upper.txt"))?,
-        "LET LIMIT = 3;\n"
-    );
+    assert_eq!(std::fs::read_to_string(root.join("upper.txt"))?, upper);
     // A proposal waits for its button. Enter and sending text never approve it.
     let answer = "```kepler:edit main.rs\n<<<<<<< SEARCH\nlet limit = 3;\n=======\nlet limit = 5;\n>>>>>>> REPLACE\n```\n```kepler:run\ncat main.rs\n```";
     let crate::coding::Reply::Propose(proposal) = crate::coding::parse(&root, answer)? else {
@@ -2090,7 +2126,7 @@ fn quitting_stops_a_command_and_each_review_starts_at_the_top() -> anyhow::Resul
     let ctx = Context::default();
     let data = tempfile::tempdir()?;
     let project = tempfile::tempdir()?;
-    let root = project.path().canonicalize()?;
+    let root = crate::platform::canonical(project.path())?;
     let mut app = Desktop::new(&ctx, data.path().to_owned());
     let start = Instant::now();
     while !app.ready {

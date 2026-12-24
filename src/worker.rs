@@ -173,11 +173,14 @@ impl Worker {
                                 Action::Status => Event::Note(inference::status().await?),
                                 Action::SaveKey(key) => {
                                     credentials::save(&key)?;
-                                    Event::Note("Saved to Keychain.".into())
+                                    Event::Note(format!("Saved to {}.", crate::platform::KEY_STORE))
                                 }
                                 Action::Forget => {
                                     credentials::remove()?;
-                                    Event::Note("Key removed from Keychain.".into())
+                                    Event::Note(format!(
+                                        "Key removed from {}.",
+                                        crate::platform::KEY_STORE
+                                    ))
                                 }
                                 Action::Confirmed(text, action) => {
                                     Event::Answer(agent.confirmed_action(text, action).await?, None)

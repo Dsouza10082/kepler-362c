@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{fs, io::Write, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, io::Write, path::Path};
 use xt_domain::{
     chat::{ChatMessage, ChatRole},
     event::SessionEvent,
@@ -19,14 +19,24 @@ const HASH: &str = env!("STORAGE_DIGEST");
 pub const NAME: &str = "kepler-362c";
 
 fn bridge(root: &Path) -> Result<BridgeConfig> {
-    let binary = root.join(format!("kepler-storage-{HASH}"));
+    let binary = root.join(format!(
+        "kepler-storage-{HASH}{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     if !binary.try_exists()? {
         let mut file = tempfile::NamedTempFile::new_in(root)?;
         file.write_all(BRIDGE)?;
-        file.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o700))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o700))?;
+        }
         file.as_file().sync_all()?;
-        file.persist_noclobber(&binary)?;
+        // Close the handle: Windows refuses to run a file that is open for writing.
+        let (written, path) = file.into_parts();
+        drop(written);
+        path.persist_noclobber(&binary)?;
     }
     Ok(BridgeConfig {
         binary,
@@ -36,6 +46,9 @@ fn bridge(root: &Path) -> Result<BridgeConfig> {
 
 pub async fn open(root: &Path) -> Result<Storage> {
     fs::create_dir_all(root)?;
+    // The bridge refuses to run from a folder other users can write to.
+    #[cfg(windows)]
+    xt_platform::restrict_dir(root)?;
     let agent = AgentId::parse(NAME)?;
     let paths = AgentPaths::new(root, &agent);
     let bridge = bridge(root)?;
@@ -143,6 +156,7 @@ pub async fn open(root: &Path) -> Result<Storage> {
             json!({"impl_id":"desktop.utility","contract_version":1,"enabled":true}),
         ),
     ];
+    // The built-in texts name macOS; on Windows they name what the user actually has.
     let active = db.knowledge.active_set().await?;
     for (kind, key, content, meta) in seeds {
         // Only migrate exact releases of the original built-ins, preserving user edits.
@@ -154,6 +168,8 @@ pub async fn open(root: &Path) -> Result<Storage> {
                 "72d1d672d3933e5f0478bb1c70b80bc3cda29b89888fa1af985d0a51eead4f7f",
                 "64b2ceefae93b3e146d2e10fe6d1a43504935f4f7f4d7494f3aefe23943d95de",
                 "cf4a5912791ce8a77b5a84ad905a3d983ed7a836f8fe52c63b5eb7f1151db055",
+                // First Windows release.
+                "12dcf78fc7ddf723e0bed1ce404782c2907e37b1880e2856dc1413d2372efd0c",
             ],
             (Kind::Training, "tools") => &[
                 "15cd0022c77c31ba2ef0be5f1e3c924dcdc02286c9598a1b29e14a7d744066a1",
@@ -166,16 +182,21 @@ pub async fn open(root: &Path) -> Result<Storage> {
                 "28a3aeffddfd89ce26a0090b253abb756e6ef28742de22bcecf12dd90fed5ad5",
                 "3d64aa450f741f185befa84181c2994a266dd285d9d5d1346f04d5dac43faf17",
                 "46923e49b35c07adb523cc1e021033641ca93e1aaa833a5414d09d3c8b547b99",
+                "1fb772e96e8eec44ec12903864b7a6d718ecf0e3a73dc189b870be5b7212dc42",
             ],
             (Kind::Tool, "desktop.open") => &[
                 "69fe965c5edade2ca9c4792ad6ab7360c66fd9e7f402643c12d56f574ff5aabb",
                 "c7d1d85d0fef0ca84bcee7b910b6063ae5e9da82dc66d0dc411b12c5b3b943a0",
+                "feddb6fb652ea9acefea73d4d4260625e967f11cbc87be4035cd8f931d0af1f3",
             ],
             (Kind::Tool, "desktop.utility") => &[
                 "63538b707005c83a2291632a06e96db470eba4cf1bfa80f562b7fec5367b5828",
                 "a1e96a7254c6161714958f671acfc8445cc03477641c2145e887d1075ff0e954",
                 "5e7fb1a320d7dbcba5104fda629c118c2c5fd5b63a550deb0d65c5d8960a197d",
             ],
+            (Kind::Tool, "desktop.project") => {
+                &["81e0f91987afd273b60e3073c478f84427340dafe4a755d49d5260072a3874db"]
+            }
             (Kind::Tool, "screen.region") => {
                 &["9a0976b7abd04d03465127b7b15303f2bb6c12e2ea7ca5188270e4162e188590"]
             }
@@ -190,7 +211,11 @@ pub async fn open(root: &Path) -> Result<Storage> {
                 RevisionDraft {
                     kind,
                     key: key.into(),
-                    content: content.into(),
+                    content: if cfg!(windows) {
+                        for_windows(content)
+                    } else {
+                        content.into()
+                    },
                     meta,
                     origin: Origin::User,
                 },
@@ -199,6 +224,17 @@ pub async fn open(root: &Path) -> Result<Storage> {
         }
     }
     Ok(db)
+}
+
+/// Rewrites the platform names of a built-in instruction.
+fn for_windows(text: &str) -> String {
+    text.replace("Mac actions", "PC actions")
+        .replace("macOS application", "Windows application")
+        .replace("Check the Mac", "Check the PC")
+        .replace(
+            "Any command after /run runs",
+            "Commands run in Windows PowerShell. Any command after /run runs",
+        )
 }
 
 async fn publish(k: &KnowledgeHandle, draft: RevisionDraft) -> Result<u64> {

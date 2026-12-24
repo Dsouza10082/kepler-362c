@@ -1,6 +1,8 @@
 # Kepler-362c
 
-An English-first Rust desktop prototype for defensive security work on macOS. Kepler uses the Xtended session runtime and a local knowledge store. It accepts questions, reviews selected screen regions, checks pasted authentication logs and remembers public GitHub documents and snapshots of local projects. It also runs any command you type and edits code in a folder you choose.
+An English-first Rust desktop prototype for defensive security work on macOS and Windows. Kepler uses the Xtended session runtime and a local knowledge store. It accepts questions, reviews selected screen regions, checks pasted authentication logs and remembers public GitHub documents and snapshots of local projects. It also runs any command you type and edits code in a folder you choose.
+
+The sections below describe the macOS app. [Windows](#windows) lists what differs there and how to build it.
 
 ## Start
 
@@ -167,3 +169,42 @@ To test a code change through the real service, run `cargo test --locked live_co
 To test attachments through the real service, run `cargo test --locked live_attachment_interpretation -- --ignored --nocapture`. It uses three separate temporary chats and sends a synthetic text file, a two-color PNG and a WAV with three dog barks. It checks the answers and consumes remote inference capacity.
 
 The optional tests `cargo test --locked live_project_question_and_next_step -- --ignored` and `cargo test --locked live_reasoning_levels -- --ignored` send synthetic examples to the configured remote service. They use the saved credentials and consume inference capacity.
+
+## Windows
+
+Windows 10 or 11 on x64. The mascot, Talk, Screen, Settings, the local knowledge store and the confirmations work as on macOS.
+
+| Topic | On Windows |
+| --- | --- |
+| Start | Run the **Kepler-362c** Start menu shortcut. The app has no taskbar button |
+| Keys | Ctrl+V pastes, Ctrl+W or Escape collapse the panel |
+| API key | Windows Credential Manager, then `KEPLER_API_KEY` |
+| Open at login | The current user's `Run` registry key. An entry disabled in Task Manager stays disabled |
+| Open an app | Exact Start menu name, with a few English and Portuguese aliases. The confirmation shows the app ID |
+| Commands | PowerShell equivalents of the macOS list. The confirmation shows the script that runs. **PC actions** lists them |
+| `/run` | Windows PowerShell 5.1, not zsh. Join commands with `;`, because `&&` is not available. **Stop** ends the whole process tree at once |
+| `/code` | The same review and approval. Proposed commands run in PowerShell |
+| Folders | Type a drive path, as in `/learn C:\Code\demo`, or use **Learn project** |
+| Branches | Needs Git for Windows |
+| Apps without confirmation | Packaged apps, Microsoft apps and programs under Program Files or System32. Others show their app ID first |
+| Terminal | A new console window hosted by the default terminal. No automation permission is needed |
+| Screen | There is no **Choose window**. **Select region** opens the Windows snipping overlay and takes the image it copies. It waits up to 45 seconds, because the overlay reports no cancellation. The image also stays on the clipboard and in the Snipping Tool history |
+| Paste | One file from File Explorer, an image or a WAV clip. Text goes to the editor |
+| Data | `%LOCALAPPDATA%\Kepler`, readable and writable by your user, SYSTEM and Administrators |
+
+Known limits: the mascot does not follow you across virtual desktops, and with monitors that use different scaling its restored position can be off.
+
+### Build on Windows
+
+Use Rust 1.100.0 for `x86_64-pc-windows-gnu`, MinGW-w64 and Go 1.27.4. Visual Studio Build Tools are not needed. Windows needs two changes that are not in the upstream checkouts.
+
+1. `..\..\TACFLOW\xtended_agent` on the `kepler-windows` branch. It ports `xt-storage` and `xt-runtime` to Windows and adds the `xt-platform` crate.
+2. `..\..\TACFLOW\tac-db` created from the Xtended Windows engine tree and patches.
+
+```powershell
+.\scripts\prepare-windows.ps1 -TacdbRepo <tacdb clone>
+cargo +1.100.0-x86_64-pc-windows-gnu test --workspace --locked
+.\packaging\windows.ps1
+```
+
+`packaging\windows.ps1` builds the release, copies it to `%LOCALAPPDATA%\Programs\Kepler-362c` and creates the shortcut. The executable is not signed.

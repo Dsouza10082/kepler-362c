@@ -85,6 +85,8 @@ pub fn wants_help(text: &str) -> bool {
                 | "executar comandos"
                 | "rodar comandos"
                 | "mac actions"
+                | "pc actions"
+                | "windows actions"
         );
     }
     false
@@ -96,8 +98,9 @@ pub fn help() -> String {
         .map(Utility::command)
         .collect::<Vec<_>>()
         .join(", ");
+    let app = if cfg!(windows) { "Notepad" } else { "Notes" };
     format!(
-        "Try **Open Notes**, **Show battery status** or **Create branch demo/review**. Add “in Terminal” to choose a Terminal window.\n\nType `/run` followed by any command. Type `/code` to choose a folder and edit its code.\n\n**Shortcuts by name**\n\n{commands}"
+        "Try **Open {app}**, **Show battery status** or **Create branch demo/review**. Add “in Terminal” to choose a Terminal window.\n\nType `/run` followed by any command. Type `/code` to choose a folder and edit its code.\n\n**Shortcuts by name**\n\n{commands}"
     )
 }
 
@@ -192,6 +195,10 @@ pub fn request(text: &str) -> String {
                 " no computador",
                 " neste computador",
                 " neste mac",
+                " on my pc",
+                " on this pc",
+                " no meu pc",
+                " neste pc",
             ],
         );
     }
@@ -276,6 +283,10 @@ fn typed(text: &str) -> String {
                 " no computador",
                 " no meu computador",
                 " neste computador",
+                " on my pc",
+                " on this pc",
+                " no meu pc",
+                " neste pc",
             ],
         )
         .trim_end_matches(',');
@@ -320,7 +331,8 @@ fn utility(command: &str, text: &str, in_terminal: bool) -> Result<Option<Intent
     let terminal = in_terminal || rest != command || target != name;
     let direct = text.starts_with("/run ");
     // These shortcuts use the home folder or other arguments than the ones typed.
-    let exact = direct && matches!(target, "pwd" | "df -h");
+    // PowerShell has no df, so there the shortcut answers.
+    let exact = direct && (target == "pwd" || (target == "df -h" && !cfg!(windows)));
     if let Some(cmd) = Utility::find(unquote(target))
         && !exact
     {
@@ -412,7 +424,7 @@ fn intent(text: &str) -> Result<Option<Intent>> {
         return utility(command.trim(), text, false);
     }
     match text {
-        "/run" | "/open" => bail!("Choose Mac actions in Talk for examples."),
+        "/run" | "/open" => bail!("Choose {} in Talk for examples.", crate::platform::ACTIONS),
         _ if text.starts_with(['/', '[']) => return Ok(None),
         _ => {}
     }
@@ -466,7 +478,10 @@ fn intent(text: &str) -> Result<Option<Intent>> {
     } else {
         let Some((verb, rest)) = body.split_once(' ') else {
             if in_terminal {
-                bail!("Choose Mac actions to see supported commands.");
+                bail!(
+                    "Choose {} to see supported commands.",
+                    crate::platform::ACTIONS
+                );
             }
             return Ok(None);
         };
@@ -499,13 +514,16 @@ fn intent(text: &str) -> Result<Option<Intent>> {
                     None => return Ok(None),
                 }
             }
-            _ if in_terminal => bail!("Choose Mac actions to see supported commands."),
+            _ if in_terminal => bail!(
+                "Choose {} to see supported commands.",
+                crate::platform::ACTIONS
+            ),
             _ => return Ok(None),
         }
     };
     ensure!(
         !text.contains(['\n', '\r']),
-        "Use a single line for a Mac action."
+        "Use a single line for a local action."
     );
     Ok(Some(action))
 }
@@ -574,8 +592,8 @@ impl LocalAction {
 #[test]
 fn accepts_only_named_actions() {
     assert_eq!(
-        LocalAction::parse("/open notes").unwrap(),
-        LocalAction::parse("Open Notes").unwrap()
+        LocalAction::parse("/open calculator").unwrap(),
+        LocalAction::parse("Open Calculator").unwrap()
     );
     for s in ["/open /tmp/Other.app", "/open Terminal -args"] {
         assert!(LocalAction::parse(s).is_err(), "{s}");
@@ -588,6 +606,7 @@ fn accepts_only_named_actions() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn bilingual_app_requests() {
     for name in [
@@ -655,6 +674,30 @@ fn bilingual_app_requests() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn bilingual_app_requests() {
+    for (phrase, app_name) in [
+        ("Kepler, por favor, abra o Paint para mim!", "Paint"),
+        ("Poderia abrir a Calculadora?", "Calculator"),
+        ("Quero que você abra o aplicativo Bloco de Notas", "Notepad"),
+        ("Você pode abrir as Configurações?", "Settings"),
+        ("Abra o Gerenciador de Tarefas", "Task Manager"),
+        (
+            "Tem como abrir o Explorador de Arquivos no meu computador?",
+            "File Explorer",
+        ),
+    ] {
+        assert_eq!(
+            LocalAction::parse(phrase).unwrap(),
+            Some(LocalAction::App(
+                Application::resolve_names(&[app_name]).unwrap()
+            )),
+            "{phrase}"
+        );
+    }
+}
+
 #[test]
 fn bilingual_utility_requests() {
     for (phrase, name, terminal) in [
@@ -668,7 +711,15 @@ fn bilingual_utility_requests() {
         ("Could you run cal in the terminal?", "cal", true),
         ("Quanto espaço livre tenho no disco?", "df -h /", false),
         ("Run uptime in Terminal", "uptime", true),
-        ("Mostre a versão do macOS no terminal", "sw_vers", true),
+        (
+            if cfg!(windows) {
+                "Mostre a versão do Windows no terminal"
+            } else {
+                "Mostre a versão do macOS no terminal"
+            },
+            "sw_vers",
+            true,
+        ),
         ("Gere um UUID", "uuidgen", false),
         ("Como está a bateria?", "pmset -g batt", false),
         ("Rode o comando df -h /", "df -h /", false),
@@ -772,11 +823,13 @@ fn any_command_keeps_its_exact_text() {
         ("/run in Terminal top", "top", true),
         ("/run no Terminal sudo ls", "sudo ls", true),
         ("/run pwd", "pwd", false),
-        ("/run df -h", "df -h", false),
     ] {
         let cmd = shell(text);
         assert_eq!((cmd.command.as_str(), cmd.terminal), (command, terminal));
         assert!(cmd.direct && LocalAction::Shell(cmd).review_prompt().is_none());
+    }
+    if !cfg!(windows) {
+        assert_eq!(shell("/run df -h").command, "df -h");
     }
     // A command inside a sentence is shown before it runs.
     for (text, command, terminal) in [
@@ -786,17 +839,33 @@ fn any_command_keeps_its_exact_text() {
             "ls -la /Volumes",
             true,
         ),
-        (
-            "Execute o comando `grep -R TODO .`",
-            "grep -R TODO .",
-            false,
-        ),
+        if cfg!(windows) {
+            (
+                "Execute o comando `Get-ChildItem -Recurse .`",
+                "Get-ChildItem -Recurse .",
+                false,
+            )
+        } else {
+            (
+                "Execute o comando `grep -R TODO .`",
+                "grep -R TODO .",
+                false,
+            )
+        },
         ("run date | cat", "date | cat", false),
-        (
-            "Run uptime && arch in Terminal, please",
-            "uptime && arch",
-            true,
-        ),
+        if cfg!(windows) {
+            (
+                "Run Get-Date; Get-Location in Terminal, please",
+                "Get-Date; Get-Location",
+                true,
+            )
+        } else {
+            (
+                "Run uptime && arch in Terminal, please",
+                "uptime && arch",
+                true,
+            )
+        },
         ("Can you run ls ..", "ls ..", false),
         ("Run ls in Terminal", "ls", true),
         ("Rode ls por favor", "ls", false),

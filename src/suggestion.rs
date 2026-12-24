@@ -162,7 +162,11 @@ pub fn follow_up(history: &[ChatMessage], model: Option<String>, project: bool) 
         ));
     }
     if last.contains("disk") || last.contains("disco") {
-        return Some(lang("Show macOS version", "Mostre a versão do macOS"));
+        return Some(if cfg!(windows) {
+            lang("Show Windows version", "Mostre a versão do Windows")
+        } else {
+            lang("Show macOS version", "Mostre a versão do macOS")
+        });
     }
     if last == "/mac" {
         return Some(lang("Show battery status", "Mostre o nível da bateria"));

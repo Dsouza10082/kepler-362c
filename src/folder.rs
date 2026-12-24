@@ -150,8 +150,16 @@ const QUOTES: &[(char, char)] = &[('"', '"'), ('\'', '\''), ('`', '`'), ('“', 
 fn is_path(rest: &str) -> bool {
     let word = rest.split_whitespace().next().unwrap_or_default();
     let word = word.trim_start_matches(|c| QUOTES.iter().any(|(open, _)| *open == c));
+    let bytes = word.as_bytes();
+    let windows = cfg!(windows)
+        && (word.starts_with("~\\")
+            || (bytes.len() > 2
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'\\' | b'/')));
     !word.eq_ignore_ascii_case("/learn")
-        && (word == "~"
+        && (windows
+            || word == "~"
             || word.starts_with("~/")
             || word.starts_with("file:///")
             || word
@@ -191,10 +199,16 @@ fn expand(name: &str) -> PathBuf {
     {
         return path;
     }
-    // A path copied from Terminal escapes its spaces.
-    let name = name.replace('\\', "");
+    // A path copied from a macOS Terminal escapes its spaces.
+    let name = if cfg!(windows) {
+        name.to_owned()
+    } else {
+        name.replace('\\', "")
+    };
     match (name.strip_prefix('~'), dirs::home_dir()) {
-        (Some(rest), Some(home)) => home.join(rest.trim_start_matches('/')),
+        (Some(rest), Some(home)) => {
+            home.join(rest.trim_start_matches(['/', std::path::MAIN_SEPARATOR]))
+        }
         _ => name.into(),
     }
 }
@@ -204,14 +218,23 @@ fn existing(name: &str) -> Result<Option<PathBuf>> {
     match fs::metadata(&path) {
         Ok(meta) if meta.is_dir() => crate::coding::folder(&path).map(Some),
         Ok(_) => bail!(
-            "{name} is a file. Type the path of its folder, or copy the file in Finder and paste it here."
+            "{name} is a file. Type the path of its folder, or copy the file in {} and paste it here.",
+            if cfg!(windows) {
+                "File Explorer"
+            } else {
+                "Finder"
+            }
         ),
         Err(e) if e.kind() == ErrorKind::PermissionDenied => bail!("{name}: {BLOCKED}"),
         Err(_) => Ok(None),
     }
 }
 
-pub const BLOCKED: &str = "I can’t open this folder. If macOS blocked it, allow Kepler-362c in System Settings › Privacy & Security › Files & Folders, then try again.";
+pub const BLOCKED: &str = if cfg!(windows) {
+    "I can’t open this folder. Check that your account can read it, then try again."
+} else {
+    "I can’t open this folder. If macOS blocked it, allow Kepler-362c in System Settings › Privacy & Security › Files & Folders, then try again."
+};
 
 /// The folder at `start`, and where its path ends in the text.
 pub fn resolve(text: &str, start: usize) -> Result<(PathBuf, usize)> {
@@ -275,6 +298,8 @@ pub fn split(text: &str) -> (&str, Option<&str>) {
             | "no meu mac"
             | "on my computer"
             | "no meu computador"
+            | "on my pc"
+            | "no meu pc"
     );
     (head, (!polite).then(|| rest.trim_end()))
 }
@@ -282,13 +307,17 @@ pub fn split(text: &str) -> (&str, Option<&str>) {
 #[test]
 fn finds_a_typed_folder_in_plain_requests() -> Result<()> {
     let tmp = tempfile::tempdir()?;
-    let base = tmp.path().canonicalize()?;
+    let base = crate::platform::canonical(tmp.path())?;
     for name in ["kepler-362c", "My Project"] {
         fs::create_dir(base.join(name))?;
     }
     let (kepler, spaced) = (base.join("kepler-362c"), base.join("My Project"));
     let (k, s) = (kepler.display(), spaced.display());
-    let escaped = spaced.display().to_string().replace(' ', "\\ ");
+    let escaped = if cfg!(windows) {
+        s.to_string()
+    } else {
+        spaced.display().to_string().replace(' ', "\\ ")
+    };
     let url = url::Url::from_file_path(&spaced).unwrap();
     for (text, folder, question) in [
         (format!("learn this /learn {k}"), &kepler, None),
