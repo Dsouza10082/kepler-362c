@@ -110,6 +110,17 @@ mod mac {
                 .unwrap_or("application")
         }
 
+        pub fn standard_app(&self) -> bool {
+            self.path.starts_with("/System/Applications")
+                || self
+                    .path
+                    .starts_with("/System/Library/CoreServices/Finder.app")
+                || self
+                    .path
+                    .starts_with("/System/Volumes/Preboot/Cryptexes/App/System/Applications")
+                || self.path.parent() == Some(std::path::Path::new("/Applications"))
+        }
+
         pub fn prompt(&self) -> String {
             format!("Open {} on this Mac?\n{}", self.name(), self.path.display())
         }
@@ -123,7 +134,7 @@ mod mac {
                 result.status.success(),
                 "macOS could not open this application."
             );
-            Ok(format!("Requested {} from macOS.", self.name()))
+            Ok(format!("Opened {}.", self.name()))
         }
     }
 }
@@ -181,6 +192,13 @@ mod windows {
     /// Start menu entries that open a document or a web page rather than a program.
     const NOT_PROGRAMS: &[&str] = &[
         ".url", ".txt", ".htm", ".html", ".chm", ".pdf", ".ini", ".md", ".rtf",
+    ];
+
+    /// Known folder IDs of Program Files (both) and System32, as app IDs spell them.
+    const PROGRAM_FOLDERS: &[&str] = &[
+        "{6D809377-6AF0-444B-8957-A3773F02200E}\\",
+        "{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\\",
+        "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\",
     ];
 
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -263,6 +281,18 @@ mod windows {
             )
         }
 
+        /// Windows and packaged apps, and programs installed for all users, open without
+        /// a confirmation. Anything else shows its app ID first.
+        pub fn standard_app(&self) -> bool {
+            let name = fold(&self.name);
+            !name.contains("uninstall")
+                && !name.contains("desinstalar")
+                && (self.id.contains('!')
+                    || self.id.starts_with("Microsoft.")
+                    || (PROGRAM_FOLDERS.iter().any(|id| self.id.starts_with(id))
+                        && self.id.to_ascii_lowercase().ends_with(".exe")))
+        }
+
         pub fn prompt(&self) -> String {
             format!("Open {} on this PC?\n{}", self.name, self.id)
         }
@@ -302,6 +332,22 @@ mod windows {
             assert_eq!(id("notepad++").as_deref(), Some("npp.exe"));
             assert_eq!(id("chrome").as_deref(), Some("Chrome"));
             assert_eq!(id("chrom"), None);
+        }
+
+        #[test]
+        fn only_system_and_packaged_apps_skip_the_confirmation() {
+            let app = |name: &str, id: &str| Application {
+                name: name.into(),
+                id: id.into(),
+            };
+            assert!(app("Calculator", "calc_8wekyb!App").standard_app());
+            for (name, id) in [
+                ("Tool", "C:\\Users\\a\\tool.exe"),
+                ("Uninstall Tool", "pkg_1!App"),
+                ("Script", "{6D809377-6AF0-444B-8957-A3773F02200E}\\run.cmd"),
+            ] {
+                assert!(!app(name, id).standard_app(), "{name}");
+            }
         }
 
         #[test]

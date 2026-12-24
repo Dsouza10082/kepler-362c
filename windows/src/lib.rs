@@ -2,11 +2,28 @@
 #![cfg(windows)]
 #![allow(unsafe_code)]
 
-use std::ptr;
+use std::{
+    ffi::OsString,
+    fs::File,
+    io,
+    os::windows::{
+        ffi::OsStringExt,
+        io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    },
+    path::PathBuf,
+    process::Child,
+    ptr,
+};
 use windows_sys::Win32::{
     Foundation::{LPARAM, RECT},
     Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO},
-    System::Console::{ATTACH_PARENT_PROCESS, AttachConsole},
+    Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle, GetFinalPathNameByHandleW,
+    },
+    System::{
+        Console::{ATTACH_PARENT_PROCESS, AttachConsole},
+        JobObjects::{AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject},
+    },
     UI::HiDpi::{
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor, MDT_EFFECTIVE_DPI,
         SetProcessDpiAwarenessContext,
@@ -82,6 +99,75 @@ pub fn monitors() -> Vec<Monitor> {
 pub fn attach_parent_console() {
     // SAFETY: no pointers; it fails harmlessly without a parent console.
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+/// A process and everything it starts, so that all of them can be ended together.
+/// Dropping the job leaves them running.
+pub struct Job(OwnedHandle);
+
+impl Job {
+    pub fn new(child: &Child) -> io::Result<Self> {
+        // SAFETY: both arguments may be null, giving an unnamed job with default access.
+        let job = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `job` is a new handle that nothing else owns.
+        let job = unsafe { OwnedHandle::from_raw_handle(job) };
+        // SAFETY: both handles are open for the whole call.
+        let assigned =
+            unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
+        if assigned == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(job))
+    }
+
+    pub fn terminate(&self) {
+        // SAFETY: the job handle is open. A job with no processes left is not an error.
+        unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
+    }
+}
+
+/// Names that lead to this file. A hard link gives it more than one.
+pub fn link_count(file: &File) -> io::Result<u32> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open and `info` is writable for the whole call.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(info.nNumberOfLinks)
+}
+
+/// Where the open file really is, after every link on the way to it.
+pub fn final_path(file: &File) -> io::Result<PathBuf> {
+    let mut buffer = vec![0u16; 32 * 1024];
+    // SAFETY: the handle is open and the length passed is the length of the buffer.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            0,
+        )
+    } as usize;
+    if length == 0 || length >= buffer.len() {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(OsString::from_wide(&buffer[..length]).into())
+}
+
+#[test]
+fn counts_links_and_resolves_the_open_file() {
+    let dir = std::env::temp_dir().join(format!("kepler-win-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("one"), "x").unwrap();
+    let open = || File::open(dir.join("one")).unwrap();
+    assert_eq!(link_count(&open()).unwrap(), 1);
+    std::fs::hard_link(dir.join("one"), dir.join("two")).unwrap();
+    assert_eq!(link_count(&open()).unwrap(), 2);
+    assert!(final_path(&open()).unwrap().ends_with("one"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
