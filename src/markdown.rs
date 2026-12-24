@@ -6,7 +6,7 @@ fn web_link(target: &str) -> bool {
         .is_ok_and(|url| matches!(url.scheme(), "https" | "http") && url.host_str().is_some())
 }
 
-pub fn show(ui: &mut Ui, cache: &mut CommonMarkCache, id: usize, text: &str) {
+pub fn show(ui: &mut Ui, cache: &mut CommonMarkCache, id: impl std::hash::Hash, text: &str) {
     ui.push_id(("message", id), |ui| {
         // A wide grid must never grow the width used for the following paragraphs.
         let width = ui
@@ -25,8 +25,12 @@ pub fn show(ui: &mut Ui, cache: &mut CommonMarkCache, id: usize, text: &str) {
             .insert(egui::TextStyle::Heading, egui::FontId::proportional(23.));
         style.spacing.button_padding.y = 3.;
         let body = if let Some(upload) = text.strip_prefix(crate::attachment::PREFIX)
-            && let Some((name, question)) = upload.split_once('\n')
+            && let Some((path, question)) = upload.split_once('\n')
         {
+            let name = path
+                .rsplit(std::path::MAIN_SEPARATOR)
+                .next()
+                .unwrap_or(path);
             ui.label(
                 egui::RichText::new(format!("Attached  ·  {name}"))
                     .small()

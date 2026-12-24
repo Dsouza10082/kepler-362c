@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use xt_model::credentials::Secret;
 
 fn entry() -> Result<keyring::Entry> {
@@ -24,14 +24,14 @@ pub fn remove() -> Result<()> {
 }
 
 pub fn read() -> Result<Secret> {
-    match entry()?.get_password() {
-        Ok(key) => Ok(Secret::new(key)),
-        Err(keyring::Error::NoEntry) => Ok(Secret::new(
-            std::env::var("KEPLER_API_KEY")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-                .context("Add your API key in Settings.")?,
-        )),
-        Err(e) => Err(e.into()),
+    let error = match entry()?.get_password() {
+        Ok(key) => return Ok(Secret::new(key)),
+        Err(e) => e,
+    };
+    let given = std::env::var("KEPLER_API_KEY").ok();
+    match given.filter(|key| !key.trim().is_empty()) {
+        Some(key) => Ok(Secret::new(key)),
+        None if matches!(error, keyring::Error::NoEntry) => bail!("Add your API key in Settings."),
+        None => Err(error.into()),
     }
 }

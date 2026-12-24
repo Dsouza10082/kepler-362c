@@ -1,4 +1,5 @@
-//! Suggestions edit the composer only. Never turn model output into a local action.
+//! Questions offered under the composer. A suggestion only fills the editor, and it never
+//! looks like an action, because its words come from the model.
 use xt_domain::chat::{ChatMessage, ChatRole};
 
 pub fn validate(s: &str) -> Option<String> {
@@ -12,7 +13,7 @@ pub fn validate(s: &str) -> Option<String> {
         && !s.contains("[[")
         && !lower.contains("in three points")
         && !lower.contains("em três pontos")
-        && !crate::desktop::is_local(s))
+        && !crate::desktop::acts(s))
     .then(|| s.to_string())
 }
 
@@ -117,39 +118,25 @@ pub fn follow_up(history: &[ChatMessage], model: Option<String>, project: bool) 
         .filter(|m| m.role == ChatRole::Assistant)
         .map_or("", |m| m.content.as_str());
     let result = answer.to_lowercase();
-    if last == "/use none" {
-        return Some("/sources".into());
-    }
-    if last == "/sources" {
-        return Some(
-            if result.contains("no references") {
-                "/learn local"
-            } else {
-                "/use "
-            }
-            .into(),
-        );
-    }
     if last.is_empty() && !project {
         return None;
     }
     if result.starts_with("request failed") {
         return None;
     }
-    if project && (last.is_empty() || result.contains("snapshot of ") || last.starts_with("/use "))
-    {
+    if project && (last.is_empty() || result.contains("snapshot of ")) {
         return Some(lang(
             "Which files are the entry points of this project?",
             "Quais arquivos são os pontos de entrada deste projeto?",
         ));
     }
-    if last.starts_with("/learn ") || last.starts_with("/use ") {
+    if result.contains("i’ll use this reference") {
         return Some(lang(
             "Which prerequisites does this reference list?",
             "Quais são os pré-requisitos desta referência?",
         ));
     }
-    if last.starts_with("/review ") {
+    if result.starts_with("local review of ") {
         return Some(lang(
             "How can I verify suspicious sign-ins?",
             "Como posso verificar acessos suspeitos?",
@@ -168,27 +155,15 @@ pub fn follow_up(history: &[ChatMessage], model: Option<String>, project: bool) 
             lang("Show macOS version", "Mostre a versão do macOS")
         });
     }
-    if last == "/mac" {
-        return Some(lang("Show battery status", "Mostre o nível da bateria"));
-    }
-    if result.starts_with("created local branch") {
-        return Some(lang(
-            "How can I check which branch is active?",
-            "Como verifico qual branch está ativa?",
-        ));
-    }
-    if result.starts_with("local setup check") {
-        return Some("/learn local".into());
-    }
     // Fallback for older sessions and services that omitted the metadata.
     // Prefer a concrete symbol or file from a recent answer to a canned prompt.
     for message in history.iter().rev().take(10) {
-        if message.role == ChatRole::User && crate::desktop::is_local(&message.content) {
-            break;
-        }
-        let text = &message.content[..message
-            .content
-            .floor_char_boundary(message.content.len().min(4096))];
+        // Commands and their output are full of names that the user never asked about.
+        let words = match message.role {
+            ChatRole::User => message.content.as_str(),
+            _ => crate::steps::words(&message.content),
+        };
+        let text = &words[..words.floor_char_boundary(words.len().min(4096))];
         let body = text.to_lowercase();
         for (keywords, en, br) in [
             (
@@ -218,7 +193,7 @@ pub fn follow_up(history: &[ChatMessage], model: Option<String>, project: bool) 
                 "Quais permissões essa operação exige?",
             ),
         ] {
-            let hint = lang(en, br);
+            let hint = lang(en, br).replace("macOS", crate::platform::SYSTEM);
             if keywords.iter().any(|k| body.contains(k)) && !seen(&hint) {
                 return Some(hint);
             }
@@ -300,29 +275,37 @@ pub fn next<'a>(
     if draft.contains('\n') || draft.len() > 125 {
         return None;
     }
+    let [version, versao, abra] = if cfg!(windows) {
+        [
+            "Show Windows version",
+            "Mostre a versão do Windows",
+            "Abra o Explorador de Arquivos",
+        ]
+    } else {
+        [
+            "Show macOS version",
+            "Mostre a versão do macOS",
+            "Abra o Safari",
+        ]
+    };
     let prefix = draft.to_lowercase();
     hint.into_iter()
         .chain([
             "Show battery status",
             "Show free disk space",
-            "Show macOS version",
+            version,
             "Open Notes",
             "Open Calculator",
             "Run uptime",
             "Mostre o espaço livre em disco",
             "Mostre o nível da bateria",
-            "Mostre a versão do macOS",
-            "Abra o Safari",
+            versao,
+            abra,
             "Abra a Calculadora",
             "Rode uptime",
-            "/sources",
-            "/run ",
-            "/code",
-            "/learn ",
-            "/learn local",
-            "Learn a local project",
-            "Aprenda um projeto local",
-            "/review ",
+            "Learn https://github.com/",
+            "Aprenda https://github.com/",
+            crate::desktop::LOGS,
         ])
         .find(|s| s.len() > draft.len() && s.to_lowercase().starts_with(&prefix))
 }
@@ -356,10 +339,10 @@ fn uses_answer_history_and_language_without_executing_a_suggestion() {
     );
     for action in [
         "Open Calculator?",
-        "Run date in Terminal?",
-        "/learn local",
-        "Crie uma branch demo?",
-        "What now?\n/run date",
+        "Could you run uptime?",
+        "Learn ~/Code/demo?",
+        "Read https://github.com/a/b?",
+        "What now?\nOpen Safari",
     ] {
         assert!(validate(action).is_none());
     }
@@ -368,6 +351,16 @@ fn uses_answer_history_and_language_without_executing_a_suggestion() {
         Some("Abra a Calculadora")
     );
     assert!(next(None, false, "unrelated", None, false).is_none());
+    // They name the system that the user has.
+    let system = crate::platform::SYSTEM;
+    let version = next(None, false, "Mostre a v", None, false).unwrap();
+    assert_eq!(version, format!("Mostre a versão do {system}"));
+    let question = [ChatMessage {
+        role: ChatRole::User,
+        content: "Como funciona a captura de tela?".into(),
+    }];
+    let step = follow_up(&question, None, false).unwrap();
+    assert!(step.ends_with(&format!("no {system}?")), "{step}");
     assert!(
         next(None, false, "", Some("Audio"), false)
             .unwrap()

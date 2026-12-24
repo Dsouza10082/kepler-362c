@@ -121,10 +121,6 @@ mod mac {
                 || self.path.parent() == Some(std::path::Path::new("/Applications"))
         }
 
-        pub fn prompt(&self) -> String {
-            format!("Open {} on this Mac?\n{}", self.name(), self.path.display())
-        }
-
         pub fn open(&self) -> Result<String> {
             let result = Command::new("/usr/bin/open")
                 .arg(&self.path)
@@ -281,8 +277,8 @@ mod windows {
             )
         }
 
-        /// Windows and packaged apps, and programs installed for all users, open without
-        /// a confirmation. Anything else shows its app ID first.
+        /// Windows and packaged apps, and programs installed for all users. Anything else
+        /// goes to the agent.
         pub fn standard_app(&self) -> bool {
             let name = fold(&self.name);
             !name.contains("uninstall")
@@ -291,10 +287,6 @@ mod windows {
                     || self.id.starts_with("Microsoft.")
                     || (PROGRAM_FOLDERS.iter().any(|id| self.id.starts_with(id))
                         && self.id.to_ascii_lowercase().ends_with(".exe")))
-        }
-
-        pub fn prompt(&self) -> String {
-            format!("Open {} on this PC?\n{}", self.name, self.id)
         }
 
         pub fn open(&self) -> Result<String> {
@@ -335,7 +327,7 @@ mod windows {
         }
 
         #[test]
-        fn only_system_and_packaged_apps_skip_the_confirmation() {
+        fn only_system_and_packaged_apps_open_at_once() {
             let app = |name: &str, id: &str| Application {
                 name: name.into(),
                 id: id.into(),

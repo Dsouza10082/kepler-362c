@@ -1,64 +1,13 @@
-//! Folders typed in Talk, as in “learn this ~/Code/demo”. Only the user's own message is
-//! parsed here, never a model answer, an attachment or a reference.
+//! Folders and GitHub pages typed in Talk to be learned, as in “learn this ~/Code/demo”.
 use crate::desktop::{cut_start, request};
-use anyhow::{Result, bail};
-use std::{fs, io::ErrorKind, path::PathBuf};
+use std::path::PathBuf;
 
+// Only words that ask to save something in the memory. “Look at” or “analyse” a folder is work for
+// the agent, which can open the files and answer.
 const VERBS: &[&str] = &[
-    "learn",
-    "read",
-    "study",
-    "analyze",
-    "analyse",
-    "scan",
-    "index",
-    "import",
-    "load",
-    "explore",
-    "inspect",
-    "examine",
-    "understand",
-    "access",
-    "look",
-    "aprenda",
-    "aprende",
-    "aprender",
-    "leia",
-    "le",
-    "ler",
-    "estude",
-    "estuda",
-    "estudar",
-    "analise",
-    "analisa",
-    "analisar",
-    "entenda",
-    "entende",
-    "entender",
-    "explora",
-    "explorar",
-    "indexe",
-    "indexar",
-    "importe",
-    "importa",
+    "learn", "read", "study", "index", "import", "aprenda", "aprende", "aprender", "leia", "le",
+    "ler", "estude", "estuda", "estudar", "indexe", "indexa", "indexar", "importe", "importa",
     "importar",
-    "carregue",
-    "carrega",
-    "carregar",
-    "acesse",
-    "acessa",
-    "acessar",
-    "veja",
-    "ver",
-    "olhe",
-    "olha",
-    "olhar",
-    "examina",
-    "examinar",
-    "inspecione",
-    "inspecionar",
-    "conheca",
-    "conhecer",
 ];
 
 // Words that can surround the verb without changing the request. Anything else, such as
@@ -147,28 +96,31 @@ const FILLERS: &[&str] = &[
 
 const QUOTES: &[(char, char)] = &[('"', '"'), ('\'', '\''), ('`', '`'), ('“', '”')];
 
+/// A Windows path such as `C:\Users\ana` or `~\Desktop`.
+fn drive(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    cfg!(windows)
+        && (text.starts_with("~\\")
+            || bytes.len() > 2
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && matches!(bytes[2], b'\\' | b'/'))
+}
+
 fn is_path(rest: &str) -> bool {
     let word = rest.split_whitespace().next().unwrap_or_default();
     let word = word.trim_start_matches(|c| QUOTES.iter().any(|(open, _)| *open == c));
-    let bytes = word.as_bytes();
-    let windows = cfg!(windows)
-        && (word.starts_with("~\\")
-            || (bytes.len() > 2
-                && bytes[0].is_ascii_alphabetic()
-                && bytes[1] == b':'
-                && matches!(bytes[2], b'\\' | b'/')));
-    !word.eq_ignore_ascii_case("/learn")
-        && (windows
-            || word == "~"
-            || word.starts_with("~/")
-            || word.starts_with("file:///")
-            || word
-                .strip_prefix('/')
-                .is_some_and(|s| s.starts_with(|c: char| c.is_alphanumeric() || "._-".contains(c))))
+    word == "~"
+        || drive(word)
+        || word.starts_with("~/")
+        || word.starts_with("file:///")
+        || word.starts_with("https://github.com/")
+        || word
+            .strip_prefix('/')
+            .is_some_and(|s| s.starts_with(|c: char| c.is_alphanumeric() || "._-".contains(c)))
 }
 
-/// Where the path begins in a request to learn a folder. This never reads the disk, so it can
-/// run on every keystroke and gives the same result when a chat is replayed.
+/// Where the path begins in a request to learn it. This never reads the disk.
 pub fn start(text: &str) -> Option<usize> {
     let mut blank = true;
     let at = text.char_indices().find_map(|(i, c)| {
@@ -205,7 +157,7 @@ fn expand(name: &str) -> PathBuf {
     } else {
         name.replace('\\', "")
     };
-    match (name.strip_prefix('~'), dirs::home_dir()) {
+    match (name.strip_prefix('~'), crate::platform::home()) {
         (Some(rest), Some(home)) => {
             home.join(rest.trim_start_matches(['/', std::path::MAIN_SEPARATOR]))
         }
@@ -213,21 +165,65 @@ fn expand(name: &str) -> PathBuf {
     }
 }
 
-fn existing(name: &str) -> Result<Option<PathBuf>> {
-    let path = expand(name);
-    match fs::metadata(&path) {
-        Ok(meta) if meta.is_dir() => crate::coding::folder(&path).map(Some),
-        Ok(_) => bail!(
-            "{name} is a file. Type the path of its folder, or copy the file in {} and paste it here.",
-            if cfg!(windows) {
-                "File Explorer"
-            } else {
-                "Finder"
-            }
-        ),
-        Err(e) if e.kind() == ErrorKind::PermissionDenied => bail!("{name}: {BLOCKED}"),
-        Err(_) => Ok(None),
+fn around(c: char) -> bool {
+    "\"'`“”‘’(".contains(c)
+}
+
+fn begins(rest: &str) -> bool {
+    rest.starts_with(['/', '~']) || rest.starts_with("file://") || drive(rest)
+}
+
+/// The path without the quotes and the punctuation that follow it.
+fn typed(name: &str) -> PathBuf {
+    expand(name.trim_end_matches(|c| around(c) || ENDS.contains(&c)))
+}
+
+/// The files that this line names by their paths, alone or in a sentence.
+pub fn files(line: &str) -> Vec<PathBuf> {
+    let (mut list, mut from) = (vec![], 0);
+    // No sentence is that long.
+    let line = if line.len() > 4096 {
+        ""
+    } else {
+        line.trim_end()
+    };
+    for (at, _) in line.char_indices() {
+        let before = line[..at].chars().next_back();
+        let starts = begins(&line[at..]) && before.is_none_or(|c| c.is_whitespace() || around(c));
+        if !starts || at < from {
+            continue;
+        }
+        // Names can contain spaces, so the longest one that exists wins.
+        let rest = &line[at..];
+        let spaces = rest.char_indices().rev().filter(|(_, c)| c.is_whitespace());
+        let found = std::iter::once(rest.len())
+            .chain(spaces.map(|(i, _)| i))
+            .map(|end| (at + end, typed(&rest[..end])))
+            .find(|(_, path)| path.is_file());
+        if let Some((end, path)) = found {
+            from = end;
+            list.push(path);
+        }
     }
+    list
+}
+
+/// The path in a line that begins with one, as in a list of files, and whether the line can be
+/// nothing else. With a space it can also be a sentence or a line of a log. This never reads the
+/// disk, which is slow below /home.
+pub fn alone(line: &str) -> Option<(PathBuf, bool)> {
+    let line = line.trim();
+    let mark =
+        |c: char| c.is_ascii_digit() || c.is_whitespace() || around(c) || "-*•.)".contains(c);
+    let rest = line.trim_start_matches(mark);
+    let sure = !rest.replace("\\ ", "").contains(char::is_whitespace);
+    begins(rest).then(|| (typed(rest), sure))
+}
+
+fn existing(name: &str) -> Option<PathBuf> {
+    let path = crate::platform::canonical(&expand(name)).ok()?;
+    let personal = path.parent().is_none() || crate::platform::home().as_ref() == Some(&path);
+    (path.is_dir() && !personal).then_some(path)
 }
 
 pub const BLOCKED: &str = if cfg!(windows) {
@@ -237,40 +233,43 @@ pub const BLOCKED: &str = if cfg!(windows) {
 };
 
 /// The folder at `start`, and where its path ends in the text.
-pub fn resolve(text: &str, start: usize) -> Result<(PathBuf, usize)> {
-    let line = text[start..].lines().next().unwrap_or_default();
-    let missing = |name: &str| {
-        let name: String = name.chars().take(200).collect();
-        anyhow::anyhow!("I couldn’t find the folder {name}. Check the path and try again.")
-    };
+fn resolve(text: &str, start: usize) -> Option<(PathBuf, usize)> {
+    let line = text[start..].lines().next()?;
     for (open, close) in QUOTES {
         if let Some(inner) = line.strip_prefix(*open)
             && let Some(len) = inner.find(*close)
         {
-            let path = existing(&inner[..len])?.ok_or_else(|| missing(&inner[..len]))?;
-            return Ok((path, start + open.len_utf8() + len + close.len_utf8()));
+            let end = start + open.len_utf8() + len + close.len_utf8();
+            return existing(&inner[..len]).map(|path| (path, end));
         }
     }
     // Folder names can contain spaces, so the longest existing name wins.
     let spaces = line.char_indices().rev().filter(|(_, c)| c.is_whitespace());
-    for end in std::iter::once(line.len()).chain(spaces.map(|(i, _)| i)) {
-        let typed = line[..end].trim_end();
-        let bare = typed.trim_end_matches(['.', ',', ';', ':', '!', '?', ')']);
-        for name in [typed, bare] {
-            if let Some(path) = existing(name)? {
-                return Ok((path, start + name.len()));
-            }
-        }
-    }
-    Err(missing(line.trim_end()))
+    std::iter::once(line.len())
+        .chain(spaces.map(|(i, _)| i))
+        .find_map(|end| {
+            let typed = line[..end].trim_end();
+            [typed, typed.trim_end_matches(ENDS)]
+                .into_iter()
+                .find_map(|name| Some((existing(name)?, start + name.len())))
+        })
 }
 
-/// Split “read ~/Code/demo and explain the parser” into the folder request and the question.
-pub fn split(text: &str) -> (&str, Option<&str>) {
-    let Some(Ok((_, end))) = start(text).map(|at| resolve(text, at)) else {
-        return (text, None);
+const ENDS: &[char] = &['.', ',', ';', ':', '!', '?', ')'];
+
+/// The folder or page to learn, and whether the message asks something else about it, as in
+/// “read ~/Code/demo and explain the parser”.
+pub fn find(text: &str) -> Option<(String, bool)> {
+    let start = start(text)?;
+    let (source, end) = if text[start..].starts_with("https://") {
+        let word = text[start..].split_whitespace().next()?;
+        let link = word.trim_end_matches(ENDS);
+        (link.to_owned(), start + link.len())
+    } else {
+        let (path, end) = resolve(text, start)?;
+        (path.to_str()?.to_owned(), end)
     };
-    let (head, mut rest) = text.split_at(end);
+    let mut rest = &text[end..];
     loop {
         let next = rest.trim_start_matches(|c: char| c.is_whitespace() || ",.;:!?)-–—".contains(c));
         let next = cut_start(
@@ -301,15 +300,15 @@ pub fn split(text: &str) -> (&str, Option<&str>) {
             | "on my pc"
             | "no meu pc"
     );
-    (head, (!polite).then(|| rest.trim_end()))
+    Some((source, !polite))
 }
 
 #[test]
-fn finds_a_typed_folder_in_plain_requests() -> Result<()> {
+fn finds_a_typed_folder_in_plain_requests() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let base = crate::platform::canonical(tmp.path())?;
     for name in ["kepler-362c", "My Project"] {
-        fs::create_dir(base.join(name))?;
+        std::fs::create_dir(base.join(name))?;
     }
     let (kepler, spaced) = (base.join("kepler-362c"), base.join("My Project"));
     let (k, s) = (kepler.display(), spaced.display());
@@ -319,91 +318,143 @@ fn finds_a_typed_folder_in_plain_requests() -> Result<()> {
         spaced.display().to_string().replace(' ', "\\ ")
     };
     let url = url::Url::from_file_path(&spaced).unwrap();
-    for (text, folder, question) in [
-        (format!("learn this /learn {k}"), &kepler, None),
-        (format!("/learn {k}"), &kepler, None),
-        (format!("/learn {k}/"), &kepler, None),
-        (format!("/learn {s}"), &spaced, None),
-        (format!("/learn {escaped}"), &spaced, None),
-        (format!("/learn {url}"), &spaced, None),
-        (format!("Learn this project: {k}."), &kepler, None),
+    let page = "https://github.com/rust-lang/rust";
+    for (text, source, asks) in [
+        (format!("learn {k}"), k.to_string(), false),
+        (format!("Learn {k}/"), k.to_string(), false),
+        (format!("Learn {s}"), s.to_string(), false),
+        (format!("learn {escaped}"), s.to_string(), false),
+        (format!("learn {url}"), s.to_string(), false),
+        (format!("Learn this project: {k}."), k.to_string(), false),
         (
             format!("Kepler, leia o diretório {k} por favor"),
-            &kepler,
-            None,
+            k.to_string(),
+            false,
         ),
-        (format!("Você consegue ler a pasta “{s}”?"), &spaced, None),
+        (
+            format!("Você consegue ler a pasta “{s}”?"),
+            s.to_string(),
+            false,
+        ),
         (
             format!("aprenda o seu próprio projeto em `{k}`"),
-            &kepler,
-            None,
+            k.to_string(),
+            false,
         ),
         (
             format!("Leia {s} e me explique a arquitetura"),
-            &spaced,
-            Some("me explique a arquitetura"),
+            s.to_string(),
+            true,
         ),
         (
             format!("read {k}, then explain src/main.rs?"),
-            &kepler,
-            Some("explain src/main.rs?"),
+            k.to_string(),
+            true,
         ),
         (
             format!("leia {k}\nOnde fica o parser?"),
-            &kepler,
-            Some("Onde fica o parser?"),
+            k.to_string(),
+            true,
+        ),
+        (format!("Learn {page}"), page.into(), false),
+        (
+            format!("Aprenda com {page}, por favor."),
+            page.into(),
+            false,
+        ),
+        (
+            format!("Leia {page} e diga como instalar"),
+            page.into(),
+            true,
         ),
     ] {
-        let at = start(&text).unwrap_or_else(|| panic!("{text}"));
-        assert_eq!(&resolve(&text, at)?.0, folder, "{text}");
-        let (head, rest) = split(&text);
-        assert_eq!(rest, question, "{text}");
-        assert_eq!(&resolve(head, start(head).unwrap())?.0, folder, "{head}");
+        assert_eq!(find(&text), Some((source, asks)), "{text}");
     }
     Ok(())
 }
 
 #[test]
-fn leaves_other_messages_alone_and_explains_a_wrong_path() -> Result<()> {
-    for text in [
-        "How do I read /etc/hosts?",
-        "Não leia /Users/demo/project",
-        "Explain what /usr/bin/env does",
-        "The README says: learn /Users/demo/project",
-        "read this log:\n/usr/lib/demo.dylib crashed",
-        "/run ls /tmp",
-        "/review learn /tmp",
-        "/learn local",
-        "/learn https://github.com/rust-lang/rust",
-        "learn and/or read",
-        "/Users/demo/project",
-    ] {
-        assert!(start(text).is_none(), "{text}");
-    }
+fn leaves_other_messages_to_the_agent() -> anyhow::Result<()> {
     let tmp = tempfile::tempdir()?;
     let file = tmp.path().join("notes.md");
-    fs::write(&file, "demo")?;
-    for (path, message) in [
-        (file.display().to_string(), "is a file"),
-        (
-            tmp.path().join("missing").display().to_string(),
-            "find the folder",
+    std::fs::write(&file, "demo")?;
+    for text in [
+        "How do I read /etc/hosts?".to_owned(),
+        "Não leia /Users/demo/project".into(),
+        "Explain what /usr/bin/env does".into(),
+        "The README says: learn /Users/demo/project".into(),
+        "read this log:\n/usr/lib/demo.dylib crashed".into(),
+        "Clone https://github.com/baarai/artex".into(),
+        "learn and/or read".into(),
+        "/Users/demo/project".into(),
+        "learn ~/".into(),
+        format!("learn {}", file.display()),
+        format!("learn {}/missing", tmp.path().display()),
+        format!("Analise o projeto {}", tmp.path().display()),
+        format!(
+            "Você pode ver os arquivos da pasta {}?",
+            tmp.path().display()
         ),
-        ("~/".into(), "not your home folder"),
+        format!("Look at {}", tmp.path().display()),
+        "Acesse https://github.com/baarai/artex".into(),
     ] {
-        let text = format!("learn {path}");
-        let error = resolve(&text, start(&text).unwrap()).unwrap_err();
-        assert!(error.to_string().contains(message), "{error}");
+        assert!(find(&text).is_none(), "{text}");
     }
     Ok(())
 }
 
 #[test]
-fn learns_its_own_project_from_the_path() -> Result<()> {
-    let text = format!("learn this /learn {}", env!("CARGO_MANIFEST_DIR"));
-    let (folder, _) = resolve(&text, start(&text).unwrap())?;
-    let project = crate::local::scan(&folder)?;
-    let excerpt = crate::local::context(&project.document, "What does folder.rs do?")?;
+fn finds_a_file_named_in_a_sentence() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("my logs (old).txt");
+    std::fs::write(&path, "x")?;
+    let (path, folder) = (path.display(), dir.path().display());
+    // Only a Terminal of macOS escapes a space.
+    let space = if cfg!(windows) { " " } else { "\\ " };
+    for line in [
+        format!("{path}"),
+        format!("  '{path}'  "),
+        format!("in {path}."),
+        format!("Look at “{path}”, please, and at {folder}."),
+        format!("{folder} has {path} in it"),
+        format!("see {}", format!("{path}").replace(' ', space)),
+        format!("see file://{}", format!("{path}").replace(' ', "%20")),
+    ] {
+        let found: Vec<_> = files(&line)
+            .iter()
+            .map(|f| f.display().to_string())
+            .collect();
+        assert_eq!(found, [format!("{path}")], "{line}");
+    }
+    assert_eq!(files(&format!("{path} and “{path}”")).len(), 2);
+    for (line, is_path) in [
+        (format!("{path}"), true),
+        (format!("- `{path}`"), true),
+        ("2. ~/logs/none.log".into(), true),
+        (format!("{path} has them"), false),
+        ("Subsystem sftp /usr/libexec/sftp-server".into(), false),
+        ("==> /etc/hosts <==".into(), false),
+    ] {
+        let found = alone(&line).is_some_and(|(path, sure)| sure || path.is_file());
+        assert_eq!(found, is_path, "{line}");
+    }
+    for line in [
+        format!("{folder} and {folder}/none.txt"),
+        format!("x{path}"),
+        "~ / // ~/ file://".into(),
+        String::new(),
+    ] {
+        assert!(files(&line).is_empty(), "{line}");
+    }
+    Ok(())
+}
+
+#[test]
+fn learns_its_own_project_from_the_path() -> anyhow::Result<()> {
+    let text = format!("learn this {}", env!("CARGO_MANIFEST_DIR"));
+    let (folder, _) = find(&text).unwrap();
+    let project = crate::local::scan(folder.as_ref())?;
+    let excerpt = crate::local::context(&project.document, "What does folder.rs do?", 12_000)?;
     assert!(excerpt.contains("--- src/folder.rs ---"), "{excerpt}");
     Ok(())
 }

@@ -3,9 +3,13 @@ use image::{DynamicImage, RgbaImage};
 use std::io::Cursor;
 
 #[cfg(target_os = "macos")]
-pub use mac::{WindowSelection, authorized, picker_available, select, settings};
+pub use mac::{
+    WindowSelection, authorized, locked, microphone, picker_available, select, settings,
+};
 #[cfg(windows)]
-pub use windows::{WindowSelection, authorized, picker_available, select, settings};
+pub use windows::{
+    WindowSelection, authorized, locked, microphone, picker_available, select, settings,
+};
 
 #[cfg(target_os = "macos")]
 mod mac {
@@ -30,9 +34,27 @@ mod mac {
     }
 
     pub fn settings() -> Result<()> {
-        let status = Command::new("/usr/bin/open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-            .status()?;
+        privacy("Privacy_ScreenCapture")
+    }
+
+    /// Where the user allows the microphone.
+    pub fn microphone() -> Result<()> {
+        privacy("Privacy_Microphone")
+    }
+
+    /// Whether the screen is locked. Without an answer it counts as locked.
+    pub fn locked() -> bool {
+        let mut session = Command::new("/usr/sbin/ioreg");
+        let session = session.args(["-n", "Root", "-d1", "-a"]).output();
+        session.map_or(true, |session| {
+            String::from_utf8_lossy(&session.stdout).contains("CGSSessionScreenIsLocked")
+        })
+    }
+
+    /// Open one list of Privacy & Security in System Settings.
+    fn privacy(list: &str) -> Result<()> {
+        let page = format!("x-apple.systempreferences:com.apple.preference.security?{list}");
+        let status = Command::new("/usr/bin/open").arg(page).status()?;
         ensure!(
             status.success(),
             "Open Privacy & Security in System Settings."
@@ -226,6 +248,16 @@ mod windows {
     pub fn settings() -> Result<()> {
         Ok(())
     }
+
+    /// Where the user allows the microphone.
+    pub fn microphone() -> Result<()> {
+        crate::platform::explorer()
+            .arg("ms-settings:privacy-microphone")
+            .status()?;
+        Ok(())
+    }
+
+    pub use kepler_win::locked;
 
     /// Opens the Windows region selector and takes the image it puts on the clipboard. The
     /// overlay reports no cancellation, so an untouched clipboard ends the wait.
