@@ -13,10 +13,11 @@
   <key>LSUIElement</key><true/>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>Run a supported command you requested in a new Terminal window.</string>
-  <key>NSDesktopFolderUsageDescription</key><string>Read the project folder you asked Kepler to learn or edit.</string>
-  <key>NSDocumentsFolderUsageDescription</key><string>Read the project folder you asked Kepler to learn or edit.</string>
-  <key>NSDownloadsFolderUsageDescription</key><string>Read the project folder you asked Kepler to learn or edit.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Control the apps needed for what you ask Kepler to do.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Work with the files needed for what you ask Kepler to do.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Work with the files needed for what you ask Kepler to do.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Work with the files needed for what you ask Kepler to do.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Hear what you ask Kepler when you choose the microphone, use its shortcut or let it listen for its name.</string>
   <key>NSScreenCaptureUsageDescription</key><string>Preview a selected screen region for your question.</string>
 </dict>
 </plist>

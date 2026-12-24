@@ -20,9 +20,13 @@ pub fn authorized() -> bool {
 }
 
 pub fn settings() -> Result<()> {
-    let status = Command::new("/usr/bin/open")
-        .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-        .status()?;
+    privacy("Privacy_ScreenCapture")
+}
+
+/// Open one list of Privacy & Security in System Settings.
+pub fn privacy(list: &str) -> Result<()> {
+    let page = format!("x-apple.systempreferences:com.apple.preference.security?{list}");
+    let status = Command::new("/usr/bin/open").arg(page).status()?;
     ensure!(
         status.success(),
         "Open Privacy & Security in System Settings."

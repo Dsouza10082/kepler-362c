@@ -6,7 +6,7 @@ use objc2_foundation::{NSString, ns_string};
 use std::{
     fs,
     io::{Cursor, Read},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -19,6 +19,8 @@ pub struct Attachment {
     pub name: String,
     pub mime: String,
     pub bytes: Bytes,
+    /// Where a file copied from Finder is. Other data has no place on the disk.
+    path: Option<PathBuf>,
     screen: bool,
 }
 
@@ -32,16 +34,36 @@ impl Attachment {
             name: "region.png".into(),
             mime: "image/png".into(),
             bytes: png.into(),
+            path: None,
             screen: true,
         }
     }
 
+    /// The message as it is saved. The path lets a later request open the file again.
     pub fn message(&self, prompt: &str) -> String {
         if self.screen {
-            format!("{SCREEN}{prompt}")
-        } else {
-            format!("{PREFIX}{}\n{prompt}", self.name)
+            return format!("{SCREEN}{prompt}");
         }
+        let path = self.path.as_ref().and_then(|path| path.to_str());
+        let path = path.filter(|path| !path.contains(char::is_control));
+        format!("{PREFIX}{}\n{prompt}", path.unwrap_or(&self.name))
+    }
+
+    /// The content of a text file. None for pictures, sounds and other data.
+    pub fn text(&self) -> Option<&str> {
+        std::str::from_utf8(&self.bytes)
+            .ok()
+            .filter(|text| !text.contains('\0'))
+    }
+
+    /// The file on the disk, or a copy of other data in this folder.
+    pub fn place(&self, folder: &Path) -> Result<PathBuf> {
+        if let Some(path) = &self.path {
+            return Ok(path.clone());
+        }
+        let path = folder.join(&self.name);
+        fs::write(&path, &self.bytes)?;
+        Ok(path)
     }
 
     pub fn kind(&self) -> &'static str {
@@ -75,6 +97,7 @@ impl Attachment {
             name,
             mime: mime.into(),
             bytes: data.into(),
+            path: None,
             screen: false,
         })
     }
@@ -182,7 +205,9 @@ impl Source {
                     .take(MAX_BYTES as u64 + 1)
                     .read_to_end(&mut bytes)?;
                 let mime = mime_guess::from_path(&path).first_or_octet_stream();
-                Attachment::new(name, mime.essence_str(), bytes)?
+                let mut file = Attachment::new(name, mime.essence_str(), bytes)?;
+                file.path = Some(path);
+                file
             }
             Self::Data(_, "image/tiff", data) => {
                 let png = crate::screen::encode(
@@ -242,8 +267,10 @@ fn mac_pasteboard_file_png_audio_and_text() -> Result<()> {
     assert_eq!(doc.bytes, "hello");
     assert_eq!(
         doc.message("summarize"),
-        "[Attachment] notes 1.txt\nsummarize"
+        format!("[Attachment] {}\nsummarize", path.display())
     );
+    assert_eq!(doc.place(dir.path())?, path);
+    assert_eq!(doc.text(), Some("hello"));
     for (uti, bytes, kind) in [
         (
             "public.png",
@@ -261,6 +288,9 @@ fn mac_pasteboard_file_png_audio_and_text() -> Result<()> {
         let preview = clipboard(&board)?.unwrap().load()?;
         assert_eq!(preview.file.kind(), kind);
         assert_eq!(&preview.file.bytes[..], bytes);
+        assert_eq!(preview.file.text(), None);
+        let copy = preview.file.place(dir.path())?;
+        assert!(copy.starts_with(dir.path()) && fs::read(copy)? == bytes);
         assert_eq!(preview.thumbnail.is_some(), kind == "Image");
     }
     board.clearContents();

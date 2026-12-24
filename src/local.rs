@@ -10,7 +10,6 @@ const MAX_FILES: usize = 256;
 const MAX_FILE: u64 = 256 * 1024;
 const MAX_READ: u64 = 16 * 1024 * 1024;
 const MAX_SNAPSHOT: usize = 160 * 1024;
-const MAX_CONTEXT: usize = 12_000;
 pub const LABEL: &str = "Local project · ";
 
 pub struct Import {
@@ -45,24 +44,6 @@ fn sensitive(name: &str) -> bool {
     ]
     .iter()
     .any(|key| name.contains(key))
-}
-
-/// Files the model cannot open by itself. Source such as credentials.rs stays readable.
-pub fn private(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    let hidden = name.starts_with('.')
-        && !matches!(
-            name.as_str(),
-            ".github" | ".gitignore" | ".gitlab-ci.yml" | ".cargo" | ".vscode" | ".editorconfig"
-        );
-    let extension = name.rsplit_once('.').map_or("", |(_, e)| e);
-    let data = sensitive(&name)
-        || name == "env"
-        || name.starts_with("env.")
-        || name.contains(".tfstate")
-        || matches!(name.as_str(), "token.json" | "tokens.json")
-        || matches!(extension, "env" | "pem" | "key" | "p12" | "pfx" | "tfvars");
-    hidden || (data && !source(&name))
 }
 
 fn allowed(entry: &ignore::DirEntry) -> bool {
@@ -198,20 +179,6 @@ fn open(root: &File, relative: &Path) -> Option<File> {
         .into();
     }
     Some(file)
-}
-
-/// The exact text of one file, for an edit that must match it.
-pub fn raw(root: &File, relative: &Path) -> Option<String> {
-    let file = open(root, relative)?;
-    let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.nlink() != 1 || meta.len() > MAX_FILE {
-        return None;
-    }
-    let mut text = String::new();
-    file.take(MAX_FILE + 1).read_to_string(&mut text).ok()?;
-    let usable =
-        text.len() as u64 <= MAX_FILE && !text.contains('\0') && !text.contains("PRIVATE KEY-----");
-    usable.then_some(text)
 }
 
 fn read(root: &File, relative: &Path, budget: &mut u64) -> Option<String> {
@@ -383,7 +350,7 @@ pub fn scan(path: &Path) -> Result<Import> {
 }
 
 /// Select excerpts at question time from the saved revision, never from the filesystem.
-pub fn context(document: &str, question: &str) -> Result<String> {
+pub fn context(document: &str, question: &str, max: usize) -> Result<String> {
     let files: Vec<Section> = serde_json::from_str(document)?;
     let q = question.to_lowercase();
     let mut terms: Vec<_> = q
@@ -442,10 +409,13 @@ pub fn context(document: &str, question: &str) -> Result<String> {
         .map(|s| s.path.as_str())
         .collect::<Vec<_>>()
         .join(", ");
-    let mut output = format!("Project files (partial list): {}\n", prefix(&paths, 1700));
+    let mut output = format!(
+        "Project files (partial list): {}\n",
+        prefix(&paths, (max / 4).min(1700))
+    );
     for (_, _, i, text) in chunks {
         let part = format!("\n--- {} ---\n{text}\n", files[i].path);
-        if output.len() + part.len() > MAX_CONTEXT {
+        if output.len() + part.len() > max {
             continue;
         }
         output.push_str(&part);
@@ -495,9 +465,10 @@ fn filters_private_files_and_ranks_late_source() -> Result<()> {
     let excerpt = context(
         &project.document,
         "Como funciona dispatch_widgets em router.rs?",
+        12_000,
     )?;
     assert!(excerpt.contains("fn dispatch_widgets()") && excerpt.contains("src/router.rs"));
-    assert!(excerpt.len() <= MAX_CONTEXT);
+    assert!(excerpt.len() <= 12_000);
     Ok(())
 }
 
@@ -515,6 +486,7 @@ fn bounded_project_capture_preserves_late_symbols() -> Result<()> {
     }
     let project = scan(dir.path())?;
     assert!(project.partial && project.document.len() <= MAX_SNAPSHOT);
-    assert!(context(&project.document, "What is in part24.rs?")?.contains("switch_state_24"));
+    let excerpt = context(&project.document, "What is in part24.rs?", 5_000)?;
+    assert!(excerpt.len() <= 5_000 && excerpt.contains("switch_state_24"));
     Ok(())
 }

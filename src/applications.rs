@@ -114,10 +114,6 @@ impl Application {
             || self.path.parent() == Some(std::path::Path::new("/Applications"))
     }
 
-    pub fn prompt(&self) -> String {
-        format!("Open {} on this Mac?\n{}", self.name(), self.path.display())
-    }
-
     pub fn open(&self) -> Result<String> {
         let result = Command::new("/usr/bin/open")
             .arg(&self.path)

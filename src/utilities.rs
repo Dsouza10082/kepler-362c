@@ -1,30 +1,25 @@
-//! Only literal, read-only system commands. User text never enters a script or argv.
+//! Questions about this Mac that a read-only system program answers at once.
 use anyhow::{Result, ensure};
-use std::process::Command;
+use std::{path::PathBuf, process::Command};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Utility {
     path: &'static str,
     args: &'static [&'static str],
-    terminal: &'static str,
     phrases: &'static [&'static str],
 }
 
 macro_rules! utility {
     ($path:literal, [$($arg:literal),*], [$($phrase:literal),+ $(,)?]) => {
         Utility {
-            path: $path, args: &[$($arg),*],
-            terminal: concat!(
-                "tell application id \"com.apple.Terminal\"\n",
-                "do script \"", $path, $(" ", $arg,)* "\"\n",
-                "activate\nend tell"
-            ),
+            path: $path,
+            args: &[$($arg),*],
             phrases: &[$($phrase),+],
         }
     };
 }
 
-pub const UTILITIES: &[Utility] = &[
+const UTILITIES: &[Utility] = &[
     utility!(
         "/bin/date",
         [],
@@ -80,12 +75,12 @@ pub const UTILITIES: &[Utility] = &[
             "what version of macos am i running",
         ]
     ),
+    utility!("/bin/df", ["-h"], ["df -h"]),
+    // The system volume alone would show a full disk as half empty.
     utility!(
         "/bin/df",
-        ["-h", "/"],
+        ["-h", "/System/Volumes/Data"],
         [
-            "df -h /",
-            "df -h",
             "mostre o espaco em disco",
             "mostre o espaco livre em disco",
             "quanto espaco livre tenho no disco",
@@ -147,65 +142,41 @@ impl Utility {
         UTILITIES
             .iter()
             .copied()
-            .find(|u| u.phrases.contains(&name) || (name.starts_with('/') && u.command() == name))
+            .find(|u| u.phrases.contains(&name))
     }
 
-    pub fn command(&self) -> String {
-        std::iter::once(self.path)
-            .chain(self.args.iter().copied())
-            .collect::<Vec<_>>()
-            .join(" ")
-    }
-
-    pub fn execute(self, terminal: bool) -> Result<String> {
-        let mut cmd = if terminal {
-            let mut cmd = Command::new("/usr/bin/osascript");
-            cmd.args(["-e", self.terminal]);
-            cmd
-        } else {
-            let mut cmd = Command::new(self.path);
-            cmd.args(self.args);
-            if let Some(home) = dirs::home_dir() {
-                cmd.current_dir(home);
-            }
-            cmd
-        };
-        let output = cmd.env_remove("KEPLER_API_KEY").output()?;
-        if terminal {
-            ensure!(
-                output.status.success(),
-                "macOS could not start this command in Terminal. Check Privacy & Security → Automation, or ask for the result in Talk."
-            );
-            return Ok(format!("Sent {} to a new Terminal window.", self.command()));
+    /// The output as a code block, which keeps its columns. None is the home folder.
+    pub fn answer(self, folder: Option<PathBuf>) -> Result<String> {
+        let mut program = Command::new(self.path);
+        program.args(self.args).env_remove("KEPLER_API_KEY");
+        if let Some(folder) = folder.or_else(dirs::home_dir) {
+            program.env_remove("PWD").current_dir(folder);
         }
+        let output = program.output()?;
         ensure!(
             output.status.success(),
             "macOS could not complete the command."
         );
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .trim_end()
-            .to_owned())
+        let text = String::from_utf8_lossy(&output.stdout);
+        Ok(format!("```text\n{}\n```", text.trim_end()))
     }
 }
 
 #[test]
-fn terminal_templates_compile_without_launching_terminal() {
-    let dir = tempfile::tempdir().unwrap();
-    for (i, cmd) in UTILITIES.iter().enumerate() {
-        assert!(
-            cmd.terminal
-                .contains(&format!("do script \"{}\"", cmd.command()))
-        );
-        let result = Command::new("/usr/bin/osacompile")
-            .arg("-o")
-            .arg(dir.path().join(format!("{i}.scpt")))
-            .args(["-e", cmd.terminal])
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+fn every_utility_answers() {
+    for utility in UTILITIES {
+        let text = utility.answer(None).unwrap();
+        assert!(text.len() > 15 && text.ends_with("\n```"), "{text}");
+        assert_eq!(Utility::find(utility.phrases[0]), Some(*utility));
     }
+    let folder = tempfile::tempdir().unwrap();
+    let place = folder.path().canonicalize().unwrap();
+    let text = Utility::find("pwd").unwrap().answer(Some(place.clone()));
+    assert!(text.unwrap().contains(place.to_str().unwrap()));
+    assert!(
+        Utility::find("pwd")
+            .unwrap()
+            .answer(Some(place.join("none")))
+            .is_err()
+    );
 }

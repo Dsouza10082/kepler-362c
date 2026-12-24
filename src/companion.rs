@@ -124,6 +124,9 @@ fn save_position(p: Pos2) {
     prefs.setBool_forKey(true, ns_string!("MascotPositionSaved"));
 }
 
+/// The status while a command waits for a click.
+pub const QUESTION: &str = "Question";
+
 #[derive(Default)]
 pub struct Companion {
     last: Option<Pos2>,
@@ -162,7 +165,14 @@ impl Companion {
         ctx.request_repaint();
     }
 
-    pub fn draw(&mut self, ctx: &Context, mascot: &Mascot, reduced: bool, starting: bool) -> bool {
+    /// Draw the mascot with a word about its state. Returns true when it asks for Settings.
+    pub fn draw(
+        &mut self,
+        ctx: &Context,
+        mascot: &Mascot,
+        reduced: bool,
+        status: Option<&str>,
+    ) -> bool {
         if !self.configured
             && let Some(marker) = MainThreadMarker::new()
         {
@@ -195,18 +205,15 @@ impl Companion {
             let sprite =
                 Rect::from_center_size(rect.center_top() + vec2(0., 41.), Vec2::splat(82.));
             mascot.paint(ui, sprite, reduced);
-            let (text, color) = if starting {
-                ("Starting", Color32::LIGHT_GRAY)
-            } else {
-                let color = match mascot.mood {
-                    Mood::Idle | Mood::Done => Color32::from_rgb(90, 227, 155),
-                    Mood::Analysis => Color32::from_rgb(63, 219, 255),
-                    Mood::Working => Color32::from_rgb(255, 144, 61),
-                    Mood::Finding => Color32::from_rgb(255, 99, 194),
-                    Mood::Alert => Color32::from_rgb(255, 215, 73),
-                    Mood::Intrusion => Color32::from_rgb(255, 92, 90),
-                };
-                (mascot.mood.label(), color)
+            let text = status.unwrap_or(mascot.mood.label());
+            let color = match mascot.mood {
+                Mood::Idle if status.is_some() => Color32::LIGHT_GRAY,
+                Mood::Idle | Mood::Done => Color32::from_rgb(90, 227, 155),
+                Mood::Analysis => Color32::from_rgb(63, 219, 255),
+                Mood::Working => Color32::from_rgb(255, 144, 61),
+                Mood::Finding => Color32::from_rgb(255, 99, 194),
+                Mood::Alert => Color32::from_rgb(255, 215, 73),
+                Mood::Intrusion => Color32::from_rgb(255, 92, 90),
             };
             let painter = ui.painter();
             let galley =
@@ -228,7 +235,8 @@ impl Companion {
             } else if response.drag_started() {
                 ctx.send_viewport_cmd(ViewportCommand::StartDrag);
             } else if response.clicked() {
-                if self.panel.is_some() {
+                // The panel with the question can be behind another window.
+                if self.panel.is_some() && status != Some(QUESTION) {
                     self.collapse(ctx)
                 } else {
                     self.open(ctx)
