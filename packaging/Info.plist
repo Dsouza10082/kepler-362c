@@ -13,7 +13,10 @@
   <key>LSUIElement</key><true/>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSAppleEventsUsageDescription</key><string>Run the command you confirmed in a new Terminal window.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Run a supported command you requested in a new Terminal window.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Read the project folder you asked Kepler to learn or edit.</string>
+  <key>NSDocumentsFolderUsageDescription</key><string>Read the project folder you asked Kepler to learn or edit.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Read the project folder you asked Kepler to learn or edit.</string>
   <key>NSScreenCaptureUsageDescription</key><string>Preview a selected screen region for your question.</string>
 </dict>
 </plist>

@@ -103,6 +103,17 @@ impl Application {
             .unwrap_or("application")
     }
 
+    pub fn standard_app(&self) -> bool {
+        self.path.starts_with("/System/Applications")
+            || self
+                .path
+                .starts_with("/System/Library/CoreServices/Finder.app")
+            || self
+                .path
+                .starts_with("/System/Volumes/Preboot/Cryptexes/App/System/Applications")
+            || self.path.parent() == Some(std::path::Path::new("/Applications"))
+    }
+
     pub fn prompt(&self) -> String {
         format!("Open {} on this Mac?\n{}", self.name(), self.path.display())
     }
@@ -116,6 +127,6 @@ impl Application {
             result.status.success(),
             "macOS could not open this application."
         );
-        Ok(format!("Requested {} from macOS.", self.name()))
+        Ok(format!("Opened {}.", self.name()))
     }
 }

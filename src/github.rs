@@ -1,9 +1,11 @@
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use std::time::Duration;
 use url::Url;
 
 fn endpoint(link: &str) -> Result<Url> {
-    let url = Url::parse(link)?;
+    let url = Url::parse(link).context(
+        "Type a folder path such as /learn ~/Code/demo, or a public https://github.com URL.",
+    )?;
     ensure!(
         url.scheme() == "https"
             && url.host_str() == Some("github.com")
@@ -79,6 +81,12 @@ fn allowed_paths() {
             .unwrap()
             .as_str(),
         "https://api.github.com/repos/org/repo/contents/docs/SECURITY.md?ref=main"
+    );
+    assert!(
+        endpoint("demo")
+            .unwrap_err()
+            .to_string()
+            .contains("folder path")
     );
     for url in [
         "http://github.com/a/b",

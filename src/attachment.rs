@@ -23,6 +23,10 @@ pub struct Attachment {
 }
 
 impl Attachment {
+    pub fn is_screen(&self) -> bool {
+        self.screen
+    }
+
     pub fn screen(png: Vec<u8>) -> Self {
         Self {
             name: "region.png".into(),
@@ -283,4 +287,78 @@ fn rejects_empty_oversized_and_indirect_files() -> Result<()> {
     assert!(Source::File(link).load().is_err());
     assert!(Source::File(folder.path().into()).load().is_err());
     Ok(())
+}
+
+impl Attachment {
+    /// Estimate separated activity spans in short WAVs without assuming the source of a sound.
+    pub fn audio_timing(&self) -> Option<String> {
+        use rodio::Source as _;
+        if !matches!(
+            self.mime.as_str(),
+            "audio/wav" | "audio/x-wav" | "audio/wave"
+        ) || self.bytes.len() > 8 * 1024 * 1024
+        {
+            return None;
+        }
+        let decoder = rodio::Decoder::new_wav(Cursor::new(self.bytes.clone())).ok()?;
+        let rate = usize::try_from(decoder.sample_rate())
+            .ok()?
+            .checked_mul(decoder.channels() as usize)?;
+        if !(1000..=384000).contains(&rate) {
+            return None;
+        }
+        let window = rate / 20;
+        let mut energy = Vec::new();
+        for (i, sample) in decoder.enumerate() {
+            if i >= rate * 60 {
+                return None;
+            }
+            if i % window == 0 {
+                energy.push(0_f32);
+            }
+            *energy.last_mut()? += sample * sample;
+        }
+        let peak = energy.iter().copied().fold(0., f32::max);
+        if peak < window as f32 * 0.00001 {
+            return None;
+        }
+        let mut spans: Vec<(usize, usize)> = vec![];
+        for (i, &e) in energy.iter().enumerate() {
+            if e < peak * 0.0025 {
+                continue;
+            }
+            if let Some((_, end)) = spans.last_mut()
+                && i < *end + 6
+            {
+                *end = i + 1;
+            } else {
+                spans.push((i, i + 1));
+            }
+        }
+        if spans.is_empty() || spans.len() > 32 {
+            return None;
+        }
+        let times = spans
+            .iter()
+            .map(|(s, e)| format!("{:.2}–{:.2}s", *s as f32 / 20., *e as f32 / 20.))
+            .collect::<Vec<_>>()
+            .join(", ");
+        Some(format!(
+            "Measured waveform activity in {} separate intervals ({times}). Use these approximate timings to check the audio. Intervals can include noise or pauses in speech.",
+            spans.len()
+        ))
+    }
+}
+
+#[test]
+fn short_wav_activity_uses_signal_only() {
+    let clip = Source::Data(
+        "demo.wav",
+        "audio/wav",
+        include_bytes!("../tests/fixtures/sample.wav").to_vec(),
+    )
+    .load()
+    .unwrap();
+    let timing = clip.file.audio_timing().unwrap();
+    assert!(timing.contains("3 separate intervals") && !timing.contains("dog"));
 }
