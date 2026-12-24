@@ -13,7 +13,7 @@ pub fn save(key: &str) -> Result<()> {
     );
     entry()?
         .set_password(key)
-        .context("Could not save the key in Keychain")
+        .with_context(|| format!("Could not save the key in {}", crate::platform::KEY_STORE))
 }
 
 pub fn remove() -> Result<()> {

@@ -42,10 +42,15 @@ fn main() {
             println!("cargo:rerun-if-changed={}", path.display());
         }
     }
+    let mut build = Command::new("go");
+    build.current_dir(repo).args(["build", "-trimpath"]);
+    if env::var_os("CARGO_CFG_WINDOWS").is_some() {
+        // A static engine with no C toolchain, without version stamps from a parent checkout.
+        build.env("CGO_ENABLED", "0").arg("-buildvcs=false");
+    }
     assert!(
-        Command::new("go")
-            .current_dir(repo)
-            .args(["build", "-trimpath", "-o"])
+        build
+            .arg("-o")
             .arg(&out)
             .arg("./cmd/tacdb")
             .status()

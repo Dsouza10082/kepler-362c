@@ -525,13 +525,17 @@ async fn durable_session_and_learning() -> Result<()> {
             .is_err()
     );
     let summary = agent.confirmed_action(setup.into(), approval).await?;
-    assert!(summary.contains("Cargo.toml") && summary.contains("/usr/bin/sw_vers"));
+    let version = crate::utilities::Utility::find("sw_vers")
+        .unwrap()
+        .command();
+    assert!(summary.contains("Cargo.toml") && summary.contains(&version));
     assert!(!summary.contains("untrusted manifest"));
     assert!(agent.send(setup.into(), None, |_| {}).await.is_err());
     let help = agent
         .send("Can you run commands on my computer?".into(), None, |_| {})
         .await?;
-    assert!(help.contains("/usr/bin/uptime"));
+    let uptime = crate::utilities::Utility::find("uptime").unwrap().command();
+    assert!(help.contains(&uptime));
     let journal = m.journal(agent.session).await?;
     assert!(
         memory::transcript(&journal, false)

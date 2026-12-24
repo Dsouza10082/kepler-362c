@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::{fs, io::Write, os::unix::fs::PermissionsExt, path::Path};
+use std::{fs, io::Write, path::Path};
 use xt_domain::{
     chat::{ChatMessage, ChatRole},
     event::SessionEvent,
@@ -19,14 +19,24 @@ const HASH: &str = env!("STORAGE_DIGEST");
 pub const NAME: &str = "kepler-362c";
 
 fn bridge(root: &Path) -> Result<BridgeConfig> {
-    let binary = root.join(format!("kepler-storage-{HASH}"));
+    let binary = root.join(format!(
+        "kepler-storage-{HASH}{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     if !binary.try_exists()? {
         let mut file = tempfile::NamedTempFile::new_in(root)?;
         file.write_all(BRIDGE)?;
-        file.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o700))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o700))?;
+        }
         file.as_file().sync_all()?;
-        file.persist_noclobber(&binary)?;
+        // Close the handle: Windows refuses to run a file that is open for writing.
+        let (written, path) = file.into_parts();
+        drop(written);
+        path.persist_noclobber(&binary)?;
     }
     Ok(BridgeConfig {
         binary,
@@ -36,6 +46,9 @@ fn bridge(root: &Path) -> Result<BridgeConfig> {
 
 pub async fn open(root: &Path) -> Result<Storage> {
     fs::create_dir_all(root)?;
+    // The bridge refuses to run from a folder other users can write to.
+    #[cfg(windows)]
+    xt_platform::restrict_dir(root)?;
     let agent = AgentId::parse(NAME)?;
     let paths = AgentPaths::new(root, &agent);
     let bridge = bridge(root)?;
@@ -119,6 +132,7 @@ pub async fn open(root: &Path) -> Result<Storage> {
             json!({"impl_id":"desktop.utility","contract_version":1,"enabled":true}),
         ),
     ];
+    // The built-in texts name macOS; on Windows they name what the user actually has.
     let active = db.knowledge.active_set().await?;
     for (kind, key, content, meta) in seeds {
         // Only migrate exact releases of the original built-ins, preserving user edits.
@@ -153,7 +167,11 @@ pub async fn open(root: &Path) -> Result<Storage> {
                 RevisionDraft {
                     kind,
                     key: key.into(),
-                    content: content.into(),
+                    content: if cfg!(windows) {
+                        for_windows(content)
+                    } else {
+                        content.into()
+                    },
                     meta,
                     origin: Origin::User,
                 },
@@ -162,6 +180,12 @@ pub async fn open(root: &Path) -> Result<Storage> {
         }
     }
     Ok(db)
+}
+
+/// Rewrites the platform names of a built-in instruction.
+fn for_windows(text: &str) -> String {
+    text.replace("Mac actions", "PC actions")
+        .replace("macOS application", "Windows application")
 }
 
 async fn publish(k: &KnowledgeHandle, draft: RevisionDraft) -> Result<u64> {

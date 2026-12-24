@@ -1,6 +1,8 @@
 # Kepler-362c
 
-An English-first Rust desktop prototype for defensive security work on macOS. Kepler uses the Xtended session runtime and a local knowledge store. It accepts questions, reviews selected screen regions, checks pasted authentication logs and remembers public GitHub documents.
+An English-first Rust desktop prototype for defensive security work on macOS and Windows. Kepler uses the Xtended session runtime and a local knowledge store. It accepts questions, reviews selected screen regions, checks pasted authentication logs and remembers public GitHub documents.
+
+The sections below describe the macOS app. [Windows](#windows) lists what differs there and how to build it.
 
 ## Start
 
@@ -108,3 +110,37 @@ For login registration, install the signed app in `~/Applications` and enable **
 The default local build uses an ad hoc signature. macOS may require new authorization after a rebuild. If you have a signing certificate, set `KEPLER_SIGN_IDENTITY` to the same identity each time you run `target/package`. It has no Developer ID notarization. The packaging utility expects the default Cargo target directory.
 
 The offline tests use temporary databases and the real storage bridge. To check a configured account, run `dist/Kepler-362c.app/Contents/MacOS/kepler-362c --check`. The optional `--smoke-test` uses temporary databases, sends a synthetic question and a solid red test image to the remote service, and imports the public Rust README. It consumes remote inference capacity.
+
+## Windows
+
+Windows 10 or 11 on x64. The mascot, Talk, Screen, Settings, the local knowledge store and the confirmations work as on macOS.
+
+| Topic | On Windows |
+| --- | --- |
+| Start | Run the **Kepler-362c** Start menu shortcut. The app has no taskbar button |
+| Keys | Ctrl+V pastes, Ctrl+W or Escape collapse the panel |
+| API key | Windows Credential Manager, then `KEPLER_API_KEY` |
+| Open at login | The current user's `Run` registry key. An entry disabled in Task Manager stays disabled |
+| Open an app | Exact Start menu name, with a few English and Portuguese aliases. The confirmation shows the app ID |
+| Commands | PowerShell equivalents of the macOS list. The confirmation shows the script that runs. **PC actions** lists them |
+| Terminal | A new console window hosted by the default terminal. No automation permission is needed |
+| Screen | **Select region** opens the Windows snipping overlay and takes the image it copies. It waits up to 45 seconds, because the overlay reports no cancellation. The image also stays on the clipboard and in the Snipping Tool history |
+| Paste | One file from File Explorer, an image or a WAV clip. Text goes to the editor |
+| Data | `%LOCALAPPDATA%\Kepler`, readable and writable by your user, SYSTEM and Administrators |
+
+Known limits: the mascot does not follow you across virtual desktops, and with monitors that use different scaling its restored position can be off.
+
+### Build on Windows
+
+Use Rust 1.100.0 for `x86_64-pc-windows-gnu`, MinGW-w64 and Go 1.27.4. Visual Studio Build Tools are not needed. Windows needs two changes that are not in the upstream checkouts.
+
+1. `..\..\TACFLOW\xtended_agent` on the `kepler-windows` branch. It ports `xt-storage` and `xt-runtime` to Windows and adds the `xt-platform` crate.
+2. `..\..\TACFLOW\tac-db` created from the Xtended Windows engine tree and patches.
+
+```powershell
+.\scripts\prepare-windows.ps1 -TacdbRepo <tacdb clone>
+cargo +1.100.0-x86_64-pc-windows-gnu test --workspace --locked
+.\packaging\windows.ps1
+```
+
+`packaging\windows.ps1` builds the release, copies it to `%LOCALAPPDATA%\Programs\Kepler-362c` and creates the shortcut. The executable is not signed.

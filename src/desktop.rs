@@ -62,6 +62,8 @@ pub fn wants_help(text: &str) -> bool {
                 | "executar comandos"
                 | "rodar comandos"
                 | "mac actions"
+                | "pc actions"
+                | "windows actions"
         );
     }
     false
@@ -73,8 +75,14 @@ pub fn help() -> String {
         .map(Utility::command)
         .collect::<Vec<_>>()
         .join(", ");
+    let computer = crate::platform::COMPUTER;
+    let (app, monitor) = if cfg!(windows) {
+        ("path or app ID", "Abra o Gerenciador de Tarefas")
+    } else {
+        ("path", "Abra o Monitor de Atividade")
+    };
     format!(
-        "Ask for an installed app by name, like “Open Visual Studio Code” or “Abra o Monitor de Atividade”. Check its path before confirming.\n\nTry “Show battery status” or “Quanto espaço livre tenho no disco?” for results here. Add “in Terminal” or “no Terminal” for a new Terminal window.\n\nFor a read-only setup check, ask “Configure the sample project”. Choose a folder or check the Mac alone. Project installation is unavailable.\n\nAvailable commands\n{commands}"
+        "Ask for an installed app by name, like “Open Visual Studio Code” or “{monitor}”. Check its {app} before confirming.\n\nTry “Show battery status” or “Quanto espaço livre tenho no disco?” for results here. Add “in Terminal” or “no Terminal” for a new Terminal window.\n\nFor a read-only setup check, ask “Configure the sample project”. Choose a folder or check the {computer} alone. Project installation is unavailable.\n\nAvailable commands\n{commands}"
     )
 }
 
@@ -302,7 +310,7 @@ fn intent(text: &str) -> Result<Option<Intent>> {
     };
     ensure!(
         !text.contains(['\n', '\r']),
-        "Use a single line for a Mac action."
+        "Use a single line for a local action."
     );
     Ok(Some(action))
 }
@@ -360,8 +368,8 @@ impl LocalAction {
 #[test]
 fn accepts_only_named_actions() {
     assert_eq!(
-        LocalAction::parse("/open notes").unwrap(),
-        LocalAction::parse("Open Notes").unwrap()
+        LocalAction::parse("/open calculator").unwrap(),
+        LocalAction::parse("Open Calculator").unwrap()
     );
     for s in [
         "/open /tmp/Other.app",
@@ -380,6 +388,7 @@ fn accepts_only_named_actions() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn bilingual_app_requests() {
     for name in [
@@ -447,6 +456,30 @@ fn bilingual_app_requests() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn bilingual_app_requests() {
+    for (phrase, app_name) in [
+        ("Kepler, por favor, abra o Paint para mim!", "Paint"),
+        ("Poderia abrir a Calculadora?", "Calculator"),
+        ("Quero que você abra o aplicativo Bloco de Notas", "Notepad"),
+        ("Você pode abrir as Configurações?", "Settings"),
+        ("Abra o Gerenciador de Tarefas", "Task Manager"),
+        (
+            "Tem como abrir o Explorador de Arquivos no meu computador?",
+            "File Explorer",
+        ),
+    ] {
+        assert_eq!(
+            LocalAction::parse(phrase).unwrap(),
+            Some(LocalAction::App(
+                Application::resolve_names(&[app_name]).unwrap()
+            )),
+            "{phrase}"
+        );
+    }
+}
+
 #[test]
 fn bilingual_utility_requests() {
     for (phrase, name, terminal) in [
@@ -460,7 +493,15 @@ fn bilingual_utility_requests() {
         ("Could you run cal in the terminal?", "cal", true),
         ("Quanto espaço livre tenho no disco?", "df -h /", false),
         ("Run uptime in Terminal", "uptime", true),
-        ("Mostre a versão do macOS no terminal", "sw_vers", true),
+        (
+            if cfg!(windows) {
+                "Mostre a versão do Windows no terminal"
+            } else {
+                "Mostre a versão do macOS no terminal"
+            },
+            "sw_vers",
+            true,
+        ),
         ("Gere um UUID", "uuidgen", false),
         ("Como está a bateria?", "pmset -g batt", false),
         ("Rode o comando df -h /", "df -h /", false),

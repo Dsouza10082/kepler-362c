@@ -349,13 +349,15 @@ impl Desktop {
         if self.tab != Tab::Talk || self.busy || !self.ready {
             return;
         }
-        let board = objc2_app_kit::NSPasteboard::generalPasteboard();
-        match crate::attachment::clipboard(&board) {
+        match crate::attachment::from_system_clipboard() {
             Ok(None) => {
                 if button {
-                    self.notice =
+                    self.notice = if cfg!(windows) {
+                        "Copy a file in File Explorer, an image or an audio clip, then paste it here."
+                    } else {
                         "Copy a file from Finder, an image or an audio clip, then paste it here."
-                            .into();
+                    }
+                    .into();
                     self.error = false;
                 }
                 // Leave ordinary paste events untouched for the text editor.
@@ -527,6 +529,8 @@ impl Desktop {
                                 "Confirm"
                             } else if approval.folder.is_some() {
                                 "Check Mac and folder"
+                            } else if cfg!(windows) {
+                                "Check PC only"
                             } else {
                                 "Check Mac only"
                             };
@@ -631,7 +635,10 @@ impl Desktop {
                                 enabled,
                                 Button::new(label("Paste", 13., ACCENT)).frame(false),
                             )
-                            .on_hover_text("Paste a file, image or audio clip · ⌘V")
+                            .on_hover_text(format!(
+                                "Paste a file, image or audio clip · {}",
+                                crate::platform::PASTE_KEYS
+                            ))
                             .clicked()
                     {
                         self.start_paste(ctx, true);
@@ -703,9 +710,10 @@ impl Desktop {
                     });
                     ui.horizontal(|ui| {
                         ui.add_space(((ui.available_width() - 244.) / 2.).max(0.));
-                        for (title, action) in
-                            [("Saved sources", "/sources"), ("Mac actions", "/mac")]
-                        {
+                        for (title, action) in [
+                            ("Saved sources", "/sources"),
+                            (crate::platform::ACTIONS, "/mac"),
+                        ] {
                             if ui
                                 .add_enabled(
                                     self.ready
@@ -728,7 +736,9 @@ impl Desktop {
                 self.mascot.show(ui, 52., self.prefs.reduced);
                 ui.label(label(self.mascot.mood.label(), 14., DIM));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    for (title, action) in [("Sources", "/sources"), ("Mac actions", "/mac")] {
+                    for (title, action) in
+                        [("Sources", "/sources"), (crate::platform::ACTIONS, "/mac")]
+                    {
                         if ui
                             .add_enabled(
                                 self.ready
@@ -830,7 +840,11 @@ impl Desktop {
                     }
                 }
                 ui.add_space(4.);
-                ui.label(label("Copy an area with Control + Shift + Command + 4.", 14., DIM));
+                ui.label(label(
+                    &format!("Copy an area with {}.", crate::platform::SCREENSHOT_KEYS),
+                    14.,
+                    DIM,
+                ));
                 if ui.add_enabled(enabled, button("Paste screenshot")).clicked() {
                     self.action(Action::PasteImage)
                 }
@@ -1040,25 +1054,35 @@ fn panel_gates_capture_and_previews_local_actions() {
         assert_eq!(text.contains("Open Screen Recording settings"), !allowed);
     }
     desktop.tab = Tab::Talk;
-    desktop.draft = "Por favor, abra o Safari".into();
+    let (app, other) = if cfg!(windows) {
+        ("Paint", "PC")
+    } else {
+        ("Safari", "Mac")
+    };
+    desktop.draft = format!("Por favor, abra o {app}");
     desktop.send();
     let text = render(&mut desktop);
     assert!(
-        text.contains("Open Safari on this Mac?") && text.contains("Confirm"),
+        text.contains(&format!("Open {app} on this {other}?")) && text.contains("Confirm"),
         "{text}"
     );
     assert!(!desktop.busy && desktop.history.is_empty());
-    assert!(text.contains("Safari.app"), "{text}");
-    desktop.draft = "Não abra o Safari".into();
+    let target = if cfg!(windows) {
+        "Microsoft.Paint"
+    } else {
+        "Safari.app"
+    };
+    assert!(text.contains(target), "{text}");
+    desktop.draft = format!("Não abra o {app}");
     render(&mut desktop);
     assert!(desktop.confirm.is_none());
     desktop.draft = "Execute uptime no Terminal".into();
     desktop.send();
     let text = render(&mut desktop);
-    assert!(
-        text.contains("/usr/bin/uptime in a new Terminal window?"),
-        "{text}"
-    );
+    let uptime = crate::utilities::Utility::find("uptime").unwrap().command();
+    let shown = text.replace('\n', " ");
+    assert!(shown.contains("in a new Terminal window?"), "{text}");
+    assert!(shown.contains(&uptime[..12]), "{text}");
     assert!(!desktop.busy && desktop.history.is_empty());
 }
 
@@ -1087,7 +1111,9 @@ fn project_confirmation_runs_through_talk() {
         };
         let output = ctx.run(input, |ctx| app.panel(ctx));
         output.shapes.into_iter().find_map(|s| match s.shape {
-            epaint::Shape::Text(t) if t.galley.text() == "Check Mac only" => {
+            epaint::Shape::Text(t)
+                if t.galley.text() == "Check Mac only" || t.galley.text() == "Check PC only" =>
+            {
                 Some(t.visual_bounding_rect().center())
             }
             _ => None,
@@ -1115,10 +1141,13 @@ fn project_confirmation_runs_through_talk() {
     assert!(app.busy && app.confirm.is_none());
     wait(&mut app);
     let output = &app.history.last().unwrap().content;
+    let (version, disk, only) = if cfg!(windows) {
+        ("BuildNumber", "FreeGB", "PC only")
+    } else {
+        ("ProductVersion", "/bin/df", "Mac only")
+    };
     assert!(
-        output.contains("ProductVersion")
-            && output.contains("/bin/df")
-            && output.contains("Mac only"),
+        output.contains(version) && output.contains(disk) && output.contains(only),
         "{output}"
     );
 }

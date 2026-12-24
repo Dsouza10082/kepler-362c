@@ -1,37 +1,61 @@
 //! Read-only setup checks. A project name is a label, never a path or a command.
 use anyhow::{Context, Result, ensure};
-use objc2::MainThreadMarker;
-use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
-use objc2_foundation::ns_string;
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
+#[cfg(target_os = "macos")]
+pub use mac::choose_folder;
+
+#[cfg(windows)]
 pub fn choose_folder() -> Result<Option<PathBuf>> {
-    let panel =
-        NSOpenPanel::openPanel(MainThreadMarker::new().context("Choose a folder from Talk.")?);
-    panel.setCanChooseDirectories(true);
-    panel.setCanChooseFiles(false);
-    panel.setAllowsMultipleSelection(false);
-    panel.setCanCreateDirectories(false);
-    panel.setMessage(Some(ns_string!("Choose the project root. Kepler will check for project files by name only. No project code will run.")));
-    panel.setPrompt(Some(ns_string!("Select folder")));
-    if panel.runModal() != NSModalResponseOK {
+    let Some(path) = rfd::FileDialog::new()
+        .set_title("Choose the project root. Kepler checks project file names only.")
+        .pick_folder()
+    else {
         return Ok(None);
-    }
-    let url = panel.URL().context("No folder selected.")?;
-    ensure!(url.isFileURL(), "Select a local folder.");
-    let path = PathBuf::from(
-        url.path()
-            .context("Cannot read the folder path.")?
-            .to_string(),
-    );
+    };
     ensure!(
         path.is_absolute() && !path.to_string_lossy().chars().any(char::is_control),
         "Invalid folder."
     );
     Ok(Some(path))
+}
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use anyhow::{Context, Result, ensure};
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::{NSModalResponseOK, NSOpenPanel};
+    use objc2_foundation::ns_string;
+    use std::path::PathBuf;
+
+    pub fn choose_folder() -> Result<Option<PathBuf>> {
+        let panel =
+            NSOpenPanel::openPanel(MainThreadMarker::new().context("Choose a folder from Talk.")?);
+        panel.setCanChooseDirectories(true);
+        panel.setCanChooseFiles(false);
+        panel.setAllowsMultipleSelection(false);
+        panel.setCanCreateDirectories(false);
+        panel.setMessage(Some(ns_string!("Choose the project root. Kepler will check for project files by name only. No project code will run.")));
+        panel.setPrompt(Some(ns_string!("Select folder")));
+        if panel.runModal() != NSModalResponseOK {
+            return Ok(None);
+        }
+        let url = panel.URL().context("No folder selected.")?;
+        ensure!(url.isFileURL(), "Select a local folder.");
+        let path = PathBuf::from(
+            url.path()
+                .context("Cannot read the folder path.")?
+                .to_string(),
+        );
+        ensure!(
+            path.is_absolute() && !path.to_string_lossy().chars().any(char::is_control),
+            "Invalid folder."
+        );
+        Ok(Some(path))
+    }
 }
 
 const MANIFESTS: &[&str] = &[
@@ -82,11 +106,13 @@ pub fn check(name: &str, folder: Option<&Path>) -> Result<String> {
         report.push_str(&format!("\n{}\n{output}\n", cmd.command()));
     }
     report.push('\n');
-    report.push_str(
-        files.as_deref().unwrap_or(
-            "Mac only. To check a local copy, repeat your request and choose its folder.",
-        ),
-    );
+    match files {
+        Some(files) => report.push_str(&files),
+        None => report.push_str(&format!(
+            "{} only. To check a local copy, repeat your request and choose its folder.",
+            crate::platform::COMPUTER
+        )),
+    }
     report.push_str(
         "\n\nNo files were changed. Project installation and setup scripts are not supported.",
     );
@@ -98,6 +124,8 @@ fn checks_only_regular_manifest_names() {
     let folder = tempfile::tempdir().unwrap();
     let root = folder.path();
     fs::write(root.join("package.json"), "private data").unwrap();
+    // Creating a link on Windows needs a privilege, so only Unix checks that case.
+    #[cfg(unix)]
     std::os::unix::fs::symlink(root.join("package.json"), root.join("Cargo.toml")).unwrap();
     fs::create_dir(root.join("go.mod")).unwrap();
     assert_eq!(inspect(root).unwrap(), "Project files found\npackage.json");
