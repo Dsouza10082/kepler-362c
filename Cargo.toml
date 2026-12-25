@@ -9,14 +9,14 @@ publish = false
 # With this `cargo test --workspace` also runs the tests of the folder windows. The animation in
 # assets is a project of its own.
 [workspace]
-exclude = ["assets", "crates/kepler-privacy"]
+exclude = ["assets", "crates/kepler-privacy", "vendor/xtended"]
 
 [dependencies]
-xt-domain = { git = "https://github.com/TacFlow/xtended_agent.git", rev = "0a81d6b44b3d34d28f951572aa49b600d2a713e7" }
-xt-storage = { git = "https://github.com/TacFlow/xtended_agent.git", rev = "0a81d6b44b3d34d28f951572aa49b600d2a713e7" }
-xt-runtime = { git = "https://github.com/TacFlow/xtended_agent.git", rev = "0a81d6b44b3d34d28f951572aa49b600d2a713e7" }
-xt-model = { git = "https://github.com/TacFlow/xtended_agent.git", rev = "0a81d6b44b3d34d28f951572aa49b600d2a713e7" }
-xt-platform = { git = "https://github.com/TacFlow/xtended_agent.git", rev = "0a81d6b44b3d34d28f951572aa49b600d2a713e7" }
+xt-domain = { path = "vendor/xtended/crates/xt-domain" }
+xt-storage = { path = "vendor/xtended/crates/xt-storage" }
+xt-runtime = { path = "vendor/xtended/crates/xt-runtime" }
+xt-model = { path = "vendor/xtended/crates/xt-model" }
+xt-platform = { path = "vendor/xtended/crates/xt-platform" }
 anyhow = "1"
 arboard = "3.7"
 bytes = "1"

@@ -17,7 +17,7 @@ Use invented credentials, generated signals and small fixtures. Add a negative c
 
 ## Desktop development
 
-The full app currently requires access to the pinned runtime and storage sources. See [macOS](README.md#build-on-macos) or [Windows](README.md#build-on-windows). Keep changes to dependencies explicit in the manifests and lockfiles. Do not copy upstream source, local certificates, credentials or user data into a contribution.
+The [runtime libraries](vendor/xtended) are included. Check them with `cargo check --locked -p xt-domain -p xt-model -p xt-storage -p xt-platform -p xt-runtime -p xt-failpoint`. The full app currently requires access to the separate storage engine source. See [macOS](README.md#build-on-macos) or [Windows](README.md#build-on-windows). Keep changes to dependencies explicit in the manifests and lockfiles. Do not copy upstream source, local certificates, credentials or user data into a contribution.
 
 The default tests use temporary workspaces and a loopback service. They exercise real file and process operations. Run them under a development account. Leave live tests disabled unless you explicitly intend to send synthetic requests to the configured endpoint.
 
@@ -28,4 +28,4 @@ The default tests use temporary workspaces and a loopback service. They exercise
 
 ## Continuous integration
 
-The public job in [quality.yml](.github/workflows/quality.yml) checks the privacy crate on pull requests, including forks. Full macOS and Windows jobs need repository variable `KEPLER_FULL_CI=true` and read access to both dependency repositories. For restricted repositories, configure the Actions secret `KEPLER_DEPENDENCIES_READ` with read-only contents access limited to those repositories. Checkout credentials are not persisted. Desktop jobs skip fork pull requests. No job needs an inference key or signing identity.
+The public jobs in [quality.yml](.github/workflows/quality.yml) check the privacy crate and runtime libraries on pull requests, including forks. Full macOS and Windows jobs need repository variable `KEPLER_FULL_CI=true` and read access to the storage repository. For restricted repositories, configure the Actions secret `KEPLER_DEPENDENCIES_READ` with read-only contents access limited to the storage repository. Checkout credentials are not persisted. Desktop jobs skip fork pull requests. No job needs an inference key or signing identity.

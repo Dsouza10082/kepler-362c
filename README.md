@@ -6,7 +6,7 @@ The sections below describe the macOS app. [Windows](#windows) lists what differ
 
 ## Contribute
 
-Start with the [independent privacy crate](crates/kepler-privacy). Its tests use public dependencies and need no inference account. The full desktop build still requires access to the pinned upstream repositories. [Contributor guide](CONTRIBUTING.md) · [MIT license](LICENSE)
+Start with the [independent privacy crate](crates/kepler-privacy). Its tests use public dependencies and need no inference account. The [Xtended runtime](vendor/xtended) is included in this checkout. Only the full desktop build needs the separate Go storage source. [Contributor guide](CONTRIBUTING.md) · [MIT license](LICENSE)
 
 ## Start
 
@@ -153,25 +153,17 @@ You can also press **Control + Shift + Command + 4**, drag over an area, then ch
 
 Use Rust 1.100, Go 1.27.4 and Xcode Command Line Tools. The desktop app and packaging code are Rust. The ScreenCaptureKit dependency builds its native bridge using the Swift toolchain in the Command Line Tools. The upstream database engine is a Go executable built by `build.rs` and embedded as a separate bridge. No source checkout or Go installation is needed to launch the packaged app.
 
-Cargo fetches the exact upstream Rust revision. The storage engine uses a separate checkout.
+The Rust runtime ships with Kepler. Cargo uses only local and registry packages. The storage engine uses a separate checkout.
 
 | Dependency | Checkout | Revision tested |
 | --- | --- | --- |
-| Xtended Agent | Cargo Git dependency | `0a81d6b44b3d34d28f951572aa49b600d2a713e7` |
+| Xtended Agent | `vendor/xtended` | `0a81d6b44b3d34d28f951572aa49b600d2a713e7` |
 | Storage engine | `KEPLER_STORAGE_REPO` or the adjacent checkout selected by `build.rs` | `6799ca7e22e4d33ef46e9e88424d1ccac8623a47` |
 
-Keep both lockfiles. The desktop app uses the Git revision in `Cargo.toml` and the storage revision in `scripts/storage-revision`. For an isolated copy of the engine, run the following command with a local clone containing that revision. The default source is `../../TACFLOW/tac-db`.
+Keep both lockfiles. The runtime origin is recorded in `vendor/xtended/REVISION`. The macOS storage revision is in `scripts/storage-revision`. For an isolated copy of the engine, run the following command with a local clone containing that revision. The default source is `../../TACFLOW/tac-db`.
 
 ```sh
 export KEPLER_STORAGE_REPO="$(scripts/prepare-macos.sh /path/to/storage-clone)"
-```
-
-If you already have the pinned runtime commit locally, Cargo can read it without switching the other checkout. In the build shell, set the following variables before running Cargo.
-
-```sh
-export CARGO_NET_GIT_FETCH_WITH_CLI=true GIT_CONFIG_COUNT=1
-export GIT_CONFIG_KEY_0="url.file:///absolute/path/to/xtended_agent.insteadOf"
-export GIT_CONFIG_VALUE_0="https://github.com/TacFlow/xtended_agent.git"
 ```
 
 **Settings** and `kepler-362c --version` show the Cargo version, Git commit count and revision. Use a full checkout for release builds. The macOS package reads its metadata directly from the compiled executable. A dirty suffix indicates local changes detected during compilation.
@@ -237,10 +229,7 @@ The agent and Voice came to Windows from a Mac. There the Windows code compiles 
 
 ### Build on Windows
 
-Use Rust 1.100.0 for `x86_64-pc-windows-gnu`, MinGW-w64 and Go 1.27.4. Visual Studio Build Tools are not needed. Windows needs these two folders.
-
-1. `..\..\TACFLOW\xtended_agent` at the exact revision in `Cargo.toml` for the Windows storage preparation script.
-2. `..\..\TACFLOW\tac-db` created from the Xtended Windows engine tree and patches.
+Use Rust 1.100.0 for `x86_64-pc-windows-gnu`, MinGW-w64 and Go 1.27.4. Visual Studio Build Tools are not needed. The preparation script needs a storage clone with the full history. It exports the pinned tree, applies the included Windows patch and creates `..\..\TACFLOW\tac-db`. It refuses to overwrite an existing destination. No Xtended checkout is needed.
 
 ```powershell
 .\scripts\prepare-windows.ps1 -TacdbRepo <tacdb clone>

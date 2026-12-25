@@ -25,6 +25,15 @@ jobs:
       - run: cargo +1.100.0 clippy --locked --all-targets -- -D warnings
       - run: cargo +1.100.0 test --locked
 
+  runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - run: cargo +1.100.0 check --locked -p xt-domain -p xt-model -p xt-storage -p xt-platform -p xt-runtime -p xt-failpoint
+
   desktop:
     # Private checkouts are never exposed to code from a fork.
     if: vars.KEPLER_FULL_CI == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
@@ -43,7 +52,6 @@ jobs:
         shell: bash
         working-directory: projects/pessoal/kepler-362c
     env:
-      CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
       RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
     steps:
       - uses: actions/checkout@v4
@@ -51,22 +59,12 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
           path: projects/pessoal/kepler-362c
-      - name: Read pinned dependency revisions
+      - name: Read pinned storage revision
         id: pins
         run: |
-          xt=$(sed -n 's/^xt-domain = .*rev = "\([0-9a-f]*\)".*/\1/p' Cargo.toml)
           db=$(tr -d '\r\n' < scripts/storage-revision)
-          [[ "$xt" =~ ^[0-9a-f]{40}$ && "$db" =~ ^[0-9a-f]{40}$ ]]
-          echo "xt=$xt" >> "$GITHUB_OUTPUT"
+          [[ "$db" =~ ^[0-9a-f]{40}$ ]]
           echo "db=$db" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
-        with:
-          repository: TacFlow/xtended_agent
-          ref: ${{ steps.pins.outputs.xt }}
-          path: projects/TACFLOW/xtended_agent
-          token: ${{ secrets.KEPLER_DEPENDENCIES_READ || github.token }}
-          persist-credentials: false
-          fetch-depth: 0
       - uses: actions/checkout@v4
         with:
           repository: TacFlow/tacdb
@@ -91,8 +89,6 @@ jobs:
       - name: Install Rust and fetch locked dependencies
         run: |
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
-          src=$(python3 -c 'from pathlib import Path; print(Path("../../TACFLOW/xtended_agent").resolve().as_uri())')
-          git config --global "url.$src.insteadOf" https://github.com/TacFlow/xtended_agent.git
           cargo fetch --locked
       - name: Format and lint
         run: |

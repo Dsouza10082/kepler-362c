@@ -1,0 +1,20 @@
+[package]
+name = "xt-domain"
+description = "Pure domain of the xtended agent: types, forbidden-name gate, reducer and ports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_jcs = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+unicode-normalization = { workspace = true }
+caseless = { workspace = true }
+url = { workspace = true }

@@ -14,6 +14,7 @@ fn version() {
     for file in [
         "src",
         "windows/src",
+        "vendor/xtended",
         "crates/kepler-privacy/src",
         "Cargo.toml",
         "Cargo.lock",
@@ -37,6 +38,7 @@ fn version() {
         "--",
         "src",
         "windows",
+        "vendor/xtended",
         "crates",
         "build.rs",
         "Cargo.toml",
