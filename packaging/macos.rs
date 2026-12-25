@@ -44,7 +44,16 @@ fn package(app: &Path, signer: &str) -> io::Result<()> {
         "target/release/kepler-362c",
         contents.join("MacOS/kepler-362c"),
     )?;
-    fs::write(contents.join("Info.plist"), include_str!("Info.plist"))?;
+    // Use the revision embedded in this exact executable, even after a branch switch.
+    let metadata = Command::new(contents.join("MacOS/kepler-362c"))
+        .arg("--bundle-info")
+        .output()?;
+    if !metadata.status.success() || !metadata.stdout.starts_with(b"<?xml") {
+        return Err(io::Error::other(
+            "Missing bundle metadata. Rebuild the release executable.",
+        ));
+    }
+    fs::write(contents.join("Info.plist"), metadata.stdout)?;
     let png = include_bytes!("../assets/animation/src-tauri/icons/icon.png");
     let mut icon = fs::File::create(contents.join("Resources/Kepler.icns"))?;
     icon.write_all(b"icns")?;

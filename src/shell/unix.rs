@@ -467,7 +467,11 @@ fn sh(command: &str, folder: &Path) -> Result<(Outcome, PathBuf)> {
 
 /// A place that commands do not take for a temporary folder.
 #[cfg(test)]
-const LASTING: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/target");
+fn lasting() -> Result<tempfile::TempDir> {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    fs::create_dir_all(&base)?;
+    Ok(tempfile::tempdir_in(base)?)
+}
 
 #[test]
 fn runs_shell_syntax_and_reports_failures() -> Result<()> {
@@ -507,7 +511,7 @@ fn keeps_the_folder_for_the_next_command() -> Result<()> {
 
 #[test]
 fn moving_and_copying_keep_the_file_that_they_replace() -> Result<()> {
-    let dir = tempfile::tempdir_in(LASTING)?;
+    let dir = lasting()?;
     let root = dir.path().canonicalize()?;
     let versions = |command: &str| -> Result<Vec<String>> {
         let _ = fs::remove_dir_all(undo(&root));
@@ -800,7 +804,7 @@ fn deleting_uses_the_trash_except_for_temporary_files() -> Result<()> {
     );
     assert!(result.ok);
     // Outside the temporary folders the real files stay until the Trash takes them.
-    let kept = tempfile::tempdir_in(LASTING)?;
+    let kept = lasting()?;
     let (result, _) = sh(
         "kepler_trash() { print -rl -- \"$@\"; }\nmkdir 'my app'; touch x -- -odd; ln -s 'my app' link; rm -rf 'my app/' x link/ -- -odd",
         kept.path(),

@@ -14,22 +14,12 @@ use tokio::sync::mpsc::{self as channel, UnboundedSender};
 use xt_domain::chat::ChatMessage;
 
 /// The language that the user speaks. The service cannot tell it from the sound.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
+    #[default]
     English,
     Portuguese,
-}
-impl Default for Language {
-    /// Portuguese when it is one of the languages of this computer.
-    fn default() -> Self {
-        let mut list = crate::platform::languages().into_iter();
-        if list.any(|name| name.starts_with("pt")) && !cfg!(test) {
-            Self::Portuguese
-        } else {
-            Self::English
-        }
-    }
 }
 impl Language {
     pub const ALL: [Self; 2] = [Self::English, Self::Portuguese];

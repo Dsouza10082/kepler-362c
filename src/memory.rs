@@ -524,7 +524,10 @@ pub fn transcript(events: &[StoredEvent]) -> Vec<ChatMessage> {
                 (ChatRole::Assistant, answer),
             ]
         })
-        .map(|(role, content)| ChatMessage { role, content })
+        .map(|(role, content)| ChatMessage {
+            role,
+            content: crate::privacy::redact(&content),
+        })
         .collect()
 }
 
@@ -562,8 +565,8 @@ pub fn remembered(events: &[StoredEvent]) -> Vec<Value> {
             };
             let words = if words.is_empty() { "Done." } else { words };
             [
-                json!({"role":"user","content":question}),
-                json!({"role":"assistant","content":words}),
+                json!({"role":"user","content":crate::privacy::redact(&question)}),
+                json!({"role":"assistant","content":crate::privacy::redact(words)}),
             ]
         })
         .collect()

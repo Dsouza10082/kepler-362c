@@ -100,24 +100,6 @@ pub fn places(home: &std::path::Path) -> String {
     .collect()
 }
 
-/// The languages of the user, as in "pt-BR", with the favorite one first.
-#[cfg(target_os = "macos")]
-pub fn languages() -> Vec<String> {
-    use objc2_foundation::{NSUserDefaults, ns_string};
-    let list =
-        NSUserDefaults::standardUserDefaults().stringArrayForKey(ns_string!("AppleLanguages"));
-    let names = list.iter().flat_map(|list| list.iter());
-    names.map(|name| name.to_string()).collect()
-}
-
-#[cfg(windows)]
-pub fn languages() -> Vec<String> {
-    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-        .open_subkey(r"Control Panel\International\User Profile")
-        .and_then(|key| key.get_value("Languages"))
-        .unwrap_or_default()
-}
-
 /// `canonicalize` without the `\\?\` prefix that Windows adds, which shells and Git reject.
 pub fn canonical(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     let full = path.canonicalize()?;

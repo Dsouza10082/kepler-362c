@@ -3,6 +3,7 @@
 mod agent;
 mod applications;
 mod attachment;
+mod checkpoint;
 mod companion;
 mod credentials;
 mod desktop;
@@ -18,6 +19,7 @@ mod markdown;
 mod mascot;
 mod memory;
 mod platform;
+use kepler_privacy as privacy;
 mod project;
 mod screen;
 mod shell;
@@ -38,11 +40,30 @@ use std::{
 };
 use worker::Language;
 
+const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " · build ",
+    env!("KEPLER_BUILD"),
+    " · ",
+    env!("KEPLER_REVISION")
+);
+
+#[cfg(target_os = "macos")]
+fn bundle_info() -> String {
+    include_str!("../packaging/Info.plist")
+        .replace("@VERSION@", env!("CARGO_PKG_VERSION"))
+        .replace("@BUILD@", env!("KEPLER_BUILD"))
+        .replace("@REVISION@", env!("KEPLER_REVISION"))
+}
+
 fn main() -> Result<()> {
     if let Some(arg) = std::env::args().nth(1) {
         #[cfg(windows)]
         kepler_win::attach_parent_console();
         match arg.as_str() {
+            "--version" => println!("Kepler-362c {VERSION}"),
+            #[cfg(target_os = "macos")]
+            "--bundle-info" => print!("{}", bundle_info()),
             "--login-status" => println!("{}", login::status()),
             "--enable-login" => println!("{}", login::configure(true)?),
             "--disable-login" => println!("{}", login::configure(false)?),
@@ -70,7 +91,7 @@ fn main() -> Result<()> {
                 kepler_win::recycle(&list.lines().map(Into::into).collect::<Vec<_>>())?;
             }
             _ => bail!(
-                "Options: --check, --save-key, --smoke-test, --login-status, --enable-login, --disable-login"
+                "Options: --version, --check, --save-key, --smoke-test, --login-status, --enable-login, --disable-login"
             ),
         }
         return Ok(());

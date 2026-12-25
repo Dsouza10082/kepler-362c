@@ -213,6 +213,12 @@ fn closest(text: &str, old: &str) -> String {
 
 /// The changed lines. The first character of each one is ' ', '-' or '+'.
 fn diff(before: &str, after: &str) -> String {
+    // Filter complete documents before comparing lines, including multiline keys.
+    // The file on disk and the recovery copy must retain their exact bytes.
+    let (before, after) = (redact(before), redact(after));
+    if before == after && before.contains(REDACTED) {
+        return "  Changed sensitive content [redacted]".into();
+    }
     let (a, b): (Vec<_>, Vec<_>) = (before.lines().collect(), after.lines().collect());
     let start = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     let end = a[start..]
@@ -581,4 +587,21 @@ fn old_versions_expire() -> Result<()> {
     assert!(!dir.path().join("1000").exists());
     assert_eq!(fs::read_dir(dir.path())?.count(), 2);
     Ok(())
+}
+
+#[test]
+fn both_sides_of_the_diff_are_filtered_before_comparison() {
+    let rows = diff(
+        "API_KEY=oldSyntheticMarker123\ncount=1",
+        "API_KEY=newSyntheticMarker456\ncount=2",
+    );
+    assert!(!rows.contains("SyntheticMarker"));
+    assert!(rows.contains("- count=1") && rows.contains("+ count=2"));
+    assert!(
+        diff(
+            "API_KEY=oldSyntheticMarker123",
+            "API_KEY=newSyntheticMarker456"
+        )
+        .contains(REDACTED)
+    );
 }

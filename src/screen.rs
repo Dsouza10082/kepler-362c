@@ -42,13 +42,62 @@ mod mac {
         privacy("Privacy_Microphone")
     }
 
-    /// Whether the screen is locked. Without an answer it counts as locked.
+    // Only a successful query with the current user's active, logged-in session
+    // permits listening. The lock flag is normally absent when unlocked.
     pub fn locked() -> bool {
-        let mut session = Command::new("/usr/sbin/ioreg");
-        let session = session.args(["-n", "Root", "-d1", "-a"]).output();
-        session.map_or(true, |session| {
-            String::from_utf8_lossy(&session.stdout).contains("CGSSessionScreenIsLocked")
+        let session = Command::new("/usr/sbin/ioreg")
+            .args(["-n", "Root", "-d1", "-a"])
+            .output();
+        !session.is_ok_and(|session| {
+            session.status.success()
+                && active_session(&session.stdout, rustix::process::getuid().as_raw())
         })
+    }
+
+    fn active_session(bytes: &[u8], uid: u32) -> bool {
+        let Ok(plist::Value::Dictionary(root)) = plist::from_bytes(bytes) else {
+            return false;
+        };
+        let Some(plist::Value::Array(users)) = root.get("IOConsoleUsers") else {
+            return false;
+        };
+        users.iter().any(|session| {
+            let Some(user) = session.as_dictionary() else {
+                return false;
+            };
+            let yes = |key: &str| user.get(key).and_then(plist::Value::as_boolean) == Some(true);
+            yes("kCGSSessionOnConsoleKey")
+                && yes("kCGSessionLoginDoneKey")
+                && user
+                    .get("kCGSSessionUserIDKey")
+                    .and_then(plist::Value::as_unsigned_integer)
+                    == Some(uid.into())
+                && matches!(
+                    user.get("CGSSessionScreenIsLocked"),
+                    None | Some(plist::Value::Boolean(false))
+                )
+        })
+    }
+
+    #[test]
+    fn unknown_or_inactive_session_blocks_voice() {
+        let sample = |lock: &str| {
+            format!(
+                r#"<plist version="1.0"><dict><key>IOConsoleUsers</key>
+            <array><dict><key>kCGSSessionOnConsoleKey</key><true/>
+            <key>kCGSessionLoginDoneKey</key><true/>
+            <key>kCGSSessionUserIDKey</key><integer>501</integer>{lock}
+            </dict></array></dict></plist>"#
+            )
+        };
+        assert!(active_session(sample("").as_bytes(), 501));
+        assert!(!active_session(sample("").as_bytes(), 502));
+        for value in ["<true/>", "<string>unknown</string>"] {
+            let xml = sample(&format!("<key>CGSSessionScreenIsLocked</key>{value}"));
+            assert!(!active_session(xml.as_bytes(), 501));
+        }
+        assert!(!active_session(b"", 501));
+        assert!(!active_session(b"invalid", 501));
     }
 
     /// Open one list of Privacy & Security in System Settings.
