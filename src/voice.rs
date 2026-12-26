@@ -1,12 +1,17 @@
 //! Voice: what the user says goes to the service as a recording and comes back as text, and the
 //! answer to a spoken request is read aloud. One thread owns the microphone, another one speaks.
+mod capture;
+mod playback;
+use crate::privacy::wake;
 use crate::{
     inference::{Heard, Service, Unsteady},
     platform::{COMPUTER, MICROPHONE},
     worker::Language,
 };
 use anyhow::{Context as _, Result, bail};
+use capture::Microphone;
 use eframe::egui::Context;
+use playback::{pieces, speakable};
 use rodio::{Source, cpal};
 use std::{
     cell::Cell,
@@ -25,7 +30,7 @@ use tokio::runtime::Runtime;
 /// The name that starts a request while Kepler listens for it.
 pub const NAME: &str = "Kepler";
 
-const RATE: usize = 16_000;
+const RATE: usize = wake::RATE;
 /// A frame of the voice detector.
 const FRAME: usize = RATE * 30 / 1000;
 /// Kept before the first frame with voice, so the first syllable is not lost.
@@ -70,6 +75,7 @@ pub enum Event {
         /// Said before the user chose Stop, so it waits like the messages that were typed.
         held: bool,
     },
+    Calibrated,
     Failed(String),
     /// An answer could not be read aloud. It is still in the chat.
     Mute(String),
@@ -88,6 +94,8 @@ struct Shared {
     held: AtomicBool,
     /// Listen for the name.
     wake: AtomicBool,
+    enroll: AtomicBool,
+    profile: Mutex<Option<wake::Profile>>,
     /// The agent works, so only a press opens the microphone.
     busy: AtomicBool,
     language: Mutex<Language>,
@@ -131,6 +139,7 @@ async fn until(done: impl Fn() -> bool) {
 }
 
 pub struct Voice {
+    root: PathBuf,
     shared: Arc<Shared>,
     pub events: mpsc::Receiver<Event>,
     ear: Thread,
@@ -144,7 +153,10 @@ pub struct Voice {
 impl Voice {
     /// On the main thread, which receives the shortcut.
     pub fn start(ctx: &Context, root: &Path) -> Self {
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            profile: Mutex::new(wake::Profile::load(root)),
+            ..Shared::default()
+        });
         let (tx, events) = mpsc::channel();
         let (answers, queue) = mpsc::channel();
         let ear = Ear {
@@ -164,6 +176,7 @@ impl Voice {
         let ear = thread::spawn(move || ear.run()).thread().clone();
         thread::spawn(move || mouth.run(queue));
         let mut voice = Self {
+            root: root.to_owned(),
             shared,
             events,
             ear,
@@ -226,9 +239,28 @@ impl Voice {
         self.shared.problem.lock().unwrap().clone()
     }
 
+    pub fn calibrated(&self) -> bool {
+        self.shared.profile.lock().unwrap().is_some()
+    }
+
+    pub fn calibrate(&self) {
+        if self.phase() == Phase::Idle {
+            self.shared.wake.store(false, SeqCst);
+            self.shared.enroll.store(true, SeqCst);
+            self.press();
+        }
+    }
+
+    pub fn forget_profile(&self) -> Result<()> {
+        self.shared.wake.store(false, SeqCst);
+        wake::Profile::forget(&self.root)?;
+        self.shared.profile.lock().unwrap().take();
+        Ok(())
+    }
+
     pub fn configure(&self, language: Language, wake: bool) {
         *self.shared.language.lock().unwrap() = language;
-        self.shared.wake.store(wake, SeqCst);
+        self.shared.wake.store(wake && self.calibrated(), SeqCst);
         if !wake {
             *self.shared.problem.lock().unwrap() = None;
         }
@@ -319,13 +351,15 @@ impl Ear {
                 self.shared.cancelled.store(false, SeqCst);
                 self.shared.held.store(false, SeqCst);
                 self.shared.pressed.store(false, SeqCst);
-                let result = self.request(&runtime, microphone.take());
+                let enrolling = self.shared.enroll.swap(false, SeqCst);
+                let result = self.request(&runtime, microphone.take(), enrolling);
                 let button = self.shared.button.load(SeqCst);
                 let held = self.shared.held.load(SeqCst);
                 let left = self.shared.left();
                 self.phase(Phase::Idle);
                 match result {
                     _ if left => {}
+                    Ok(_) if enrolling => self.publish(Event::Calibrated),
                     Ok(text) => self.publish(Event::Said { text, button, held }),
                     Err(e) => self.publish(Event::Failed(e.to_string())),
                 }
@@ -407,14 +441,23 @@ impl Ear {
     }
 
     /// What the user says after a press, as text.
-    fn request(&self, runtime: &Runtime, microphone: Option<Microphone>) -> Result<String> {
+    fn request(
+        &self,
+        runtime: &Runtime,
+        microphone: Option<Microphone>,
+        enrolling: bool,
+    ) -> Result<String> {
+        self.lock.set(None);
+        if self.locked() {
+            bail!("Unlock the screen to use the microphone.");
+        }
         let shared = &self.shared;
         // The press ends what Kepler reads aloud. Its last word is not a word of the user.
         let _ = runtime.block_on(async {
             let silence = until(|| shared.unread.load(SeqCst) == 0);
             tokio::time::timeout(Duration::from_millis(500), silence).await
         });
-        let stop = || shared.enough.load(SeqCst) || shared.left();
+        let stop = || shared.enough.load(SeqCst) || shared.left() || self.locked();
         let level = |level: f32| {
             shared.level.store(level.to_bits(), SeqCst);
             if *shared.phase.lock().unwrap() == Phase::Opening {
@@ -422,7 +465,8 @@ impl Ear {
             }
             self.ctx.request_repaint();
         };
-        let record = |open: Microphone| open.record(stop, Some(PATIENCE), LONGEST, level);
+        let limit = if enrolling { 4 * RATE } else { LONGEST };
+        let record = |open: Microphone| open.record(stop, Some(PATIENCE), limit, level);
         let sound = match microphone.map(record) {
             Some(Ok(sound)) => sound,
             // None is open, or it left with the headphones.
@@ -434,17 +478,32 @@ impl Ear {
         if sound.is_empty() {
             bail!("I heard nothing. Choose the microphone and speak right after it.");
         }
+        self.lock.set(None);
+        if self.locked() {
+            bail!("Recording discarded because the screen is locked.");
+        }
+        if enrolling {
+            let profile = wake::Profile::enroll(&self.root, &sound)?;
+            *shared.profile.lock().unwrap() = Some(profile);
+            return Ok(String::new());
+        }
         if sound.len() >= LONGEST {
             bail!(NO_END);
         }
         self.phase(Phase::Understanding);
         let sound = wav(&sound);
         let language = shared.language();
-        let ask = patient(async || self.service.transcribe(&sound, language, None).await);
+        let ask = patient(async || {
+            self.lock.set(None);
+            if self.locked() || shared.left() {
+                bail!("Recording cancelled.");
+            }
+            self.service.transcribe(&sound, language, None).await
+        });
         let heard = runtime.block_on(async {
             tokio::select! {
                 result = ask => result,
-                () = until(|| shared.left()) => Ok(Heard::default()),
+                () = until(|| shared.left() || self.locked()) => Ok(Heard::default()),
             }
         })?;
         // A noise can come back as a few dots.
@@ -481,10 +540,25 @@ impl Ear {
         if !self.free() || sound.len() < LEAD + WORD * FRAME + PAUSE {
             return Ok(None);
         }
+        if !shared
+            .profile
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|p| p.matches(&sound))
+        {
+            return Ok(None);
+        }
         let cut = sound.len() >= LONGEST_CALL;
         let sound = wav(&sound);
         let language = shared.language();
-        let ask = patient(async || self.service.transcribe(&sound, language, Some(NAME)).await);
+        let ask = patient(async || {
+            self.lock.set(None);
+            if !self.free() {
+                return Ok(Heard::default());
+            }
+            self.service.transcribe(&sound, language, Some(NAME)).await
+        });
         let heard = runtime.block_on(async {
             tokio::select! {
                 result = ask => result,
@@ -492,6 +566,7 @@ impl Ear {
             }
         })?;
         self.problem(None);
+        self.lock.set(None);
         let command = heard.command.filter(|_| self.free());
         if cut && command.is_some() {
             // Until the panel takes it, as with a request.
@@ -577,284 +652,6 @@ impl Mouth {
     }
 }
 
-/// The default input device. The recording ends when it is dropped.
-struct Microphone {
-    _stream: Option<cpal::Stream>,
-    /// None when the device is gone.
-    samples: mpsc::Receiver<Option<Vec<f32>>>,
-    channels: usize,
-    rate: usize,
-}
-
-impl Microphone {
-    #[cfg(not(test))]
-    fn open(_: &Path) -> Result<Self> {
-        use cpal::traits::*;
-        // Windows does not open the microphone that the user turned off. macOS gives silence.
-        const CLOSED: &str = if cfg!(windows) {
-            "Could not open the microphone. Allow desktop apps in Settings → Privacy & security → Microphone, and check that no other app keeps it for itself."
-        } else {
-            "Could not open the microphone."
-        };
-        let device = cpal::default_host()
-            .default_input_device()
-            .with_context(|| format!("This {COMPUTER} has no microphone."))?;
-        let config = device.default_input_config().context(CLOSED)?;
-        let (channels, rate) = (config.channels() as usize, config.sample_rate().0 as usize);
-        // About 20 seconds can wait for a slow service. More would only fill the memory.
-        let (tx, samples) = mpsc::sync_channel(2000);
-        let lost = tx.clone();
-        let lost = move |_| drop(lost.try_send(None));
-        let format = config.sample_format();
-        let config = config.into();
-        let stream = match format {
-            cpal::SampleFormat::F32 => device.build_input_stream(
-                &config,
-                move |data: &[f32], _: &_| drop(tx.try_send(Some(data.to_vec()))),
-                lost,
-                None,
-            ),
-            cpal::SampleFormat::I16 => device.build_input_stream(
-                &config,
-                move |data: &[i16], _: &_| {
-                    let data = data.iter().map(|s| f32::from(*s) / 32768.).collect();
-                    drop(tx.try_send(Some(data)))
-                },
-                lost,
-                None,
-            ),
-            other => bail!("The microphone uses a sound format that Kepler cannot read: {other}."),
-        }
-        .context(CLOSED)?;
-        stream.play().context("Could not start the microphone.")?;
-        Ok(Self {
-            _stream: Some(stream),
-            samples,
-            channels,
-            rate,
-        })
-    }
-
-    /// Tests put what the user says in a file, which one recording takes.
-    #[cfg(test)]
-    fn open(root: &Path) -> Result<Self> {
-        let path = root.join("microphone.wav");
-        for _ in 0..50 {
-            if !path.exists() {
-                thread::sleep(Duration::from_millis(10));
-            }
-        }
-        let sound =
-            std::fs::read(&path).with_context(|| format!("This {COMPUTER} has no microphone."))?;
-        std::fs::remove_file(path)?;
-        let sound = rodio::Decoder::try_from(std::io::Cursor::new(sound))?;
-        let (channels, rate) = (sound.channels() as usize, sound.sample_rate() as usize);
-        let (tx, samples) = mpsc::channel();
-        let sound: Vec<f32> = sound.collect();
-        for chunk in sound.chunks(512 * channels) {
-            tx.send(Some(chunk.to_vec()))?;
-        }
-        Ok(Self {
-            _stream: None,
-            samples,
-            channels,
-            rate,
-        })
-    }
-
-    /// One utterance, from a little before the voice starts to the pause that ends it, as 16 kHz
-    /// mono. It also ends when `stop` answers true or at `longest`. It is empty when nobody spoke
-    /// for `patience`, which without one never ends. `level` gets the loudness from 0 to 1.
-    fn record(
-        &self,
-        stop: impl Fn() -> bool,
-        patience: Option<usize>,
-        longest: usize,
-        mut level: impl FnMut(f32),
-    ) -> Result<Vec<f32>> {
-        let mut input = Resampler::new(self.channels, self.rate);
-        let mut detector = Detector::default();
-        let (mut pending, mut kept) = (VecDeque::new(), VecDeque::new());
-        let (mut waited, mut mute, mut idle) = (0, 0, 0);
-        while !stop() {
-            match self.samples.recv_timeout(Duration::from_millis(100)) {
-                Ok(Some(chunk)) => {
-                    idle = 0;
-                    input.feed(&chunk, &mut pending);
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) if idle < 50 => {
-                    idle += 1;
-                    continue;
-                }
-                _ => bail!("The microphone stopped sending sound. Check it and try again."),
-            }
-            while pending.len() >= FRAME {
-                let frame: Vec<f32> = pending.drain(..FRAME).collect();
-                let loudness = rms(&frame);
-                if loudness == 0. {
-                    mute += FRAME;
-                    if mute >= MUTE && !detector.started {
-                        bail!(MICROPHONE);
-                    }
-                    if !detector.started {
-                        continue;
-                    }
-                } else {
-                    mute = 0;
-                }
-                level((loudness * 12.).min(1.));
-                let before = detector.started;
-                let over = detector.feed(loudness);
-                kept.extend(frame);
-                if detector.started {
-                    if !before {
-                        let said = detector.said() * FRAME + LEAD;
-                        kept.drain(..kept.len().saturating_sub(said));
-                    }
-                    if over || kept.len() >= longest {
-                        return Ok(kept.into());
-                    }
-                    continue;
-                }
-                // The voice can be there before the detector knows the room.
-                kept.drain(..kept.len().saturating_sub(PATIENCE));
-                waited += FRAME;
-                if patience.is_some_and(|patience| waited > patience) {
-                    return Ok(vec![]);
-                }
-            }
-        }
-        // Ended by hand, so quiet words count too, but not the noise of the room.
-        let words = detector.lasted(WORD, detector.floor.unwrap_or_default() * 2.);
-        Ok(if detector.started || words {
-            kept.into()
-        } else {
-            vec![]
-        })
-    }
-}
-
-/// Turns the samples of a device into 16 kHz mono, also across the chunks that it sends.
-struct Resampler {
-    /// How loud each channel is. The microphone can be one input of many.
-    power: Vec<f32>,
-    channel: usize,
-    /// Output samples for each input frame.
-    ratio: f64,
-    due: f64,
-    sum: f32,
-    count: f32,
-}
-
-impl Resampler {
-    fn new(channels: usize, rate: usize) -> Self {
-        Self {
-            power: vec![0.; channels.max(1)],
-            channel: 0,
-            ratio: RATE as f64 / rate.max(1) as f64,
-            due: 0.,
-            sum: 0.,
-            count: 0.,
-        }
-    }
-
-    /// Each output sample is the mean of the input it spans, which also filters what 16 kHz
-    /// cannot carry.
-    fn feed(&mut self, samples: &[f32], out: &mut VecDeque<f32>) {
-        for frame in samples.chunks_exact(self.power.len()) {
-            for (i, sample) in frame.iter().enumerate() {
-                self.power[i] = self.power[i] * 0.9999 + sample * sample;
-                // Two that are about the same do not take turns, because each change is a click.
-                if self.power[i] > self.power[self.channel] * 4. {
-                    self.channel = i;
-                }
-            }
-            self.sum += frame[self.channel];
-            self.count += 1.;
-            self.due += self.ratio;
-            if self.due < 1. - 1e-9 {
-                continue;
-            }
-            let mean = self.sum / self.count;
-            while self.due >= 1. - 1e-9 {
-                self.due -= 1.;
-                out.push_back(mean);
-            }
-            (self.sum, self.count) = (0., 0.);
-        }
-    }
-}
-
-fn rms(frame: &[f32]) -> f32 {
-    (frame.iter().map(|s| s * s).sum::<f32>() / frame.len().max(1) as f32).sqrt()
-}
-
-/// Finds where an utterance starts and ends in a series of frames.
-#[derive(Default)]
-struct Detector {
-    /// The level of the quiet moments, taken as the noise of the room.
-    floor: Option<f32>,
-    /// The levels of the utterance, or of the last seconds while nobody speaks.
-    levels: Vec<f32>,
-    loud: usize,
-    started: bool,
-    quiet: usize,
-}
-
-impl Detector {
-    /// Takes the loudness of one frame. True once the voice is followed by a pause.
-    fn feed(&mut self, level: f32) -> bool {
-        // It falls in the gaps between words, and rises slowly when the room gets louder.
-        let floor = self.floor.map_or(level, |floor| {
-            let speed = if level < floor { 0.3 } else { 0.001 };
-            floor + (level - floor) * speed
-        });
-        self.floor = Some(floor);
-        if !self.started && self.levels.len() >= PATIENCE / FRAME {
-            self.levels.remove(0);
-        }
-        self.levels.push(level);
-        let least = self.least();
-        if level > least {
-            self.loud += 1;
-            // A click or a key press is shorter than three frames. It starts nothing, and a pause
-            // goes on after it. Near the noise of the room, a voice can stand out as briefly.
-            if self.loud >= 3 || !self.lasted(3, least * 4.) {
-                self.quiet = 0;
-            }
-        } else {
-            self.loud = 0;
-            if self.started {
-                self.quiet += FRAME;
-            }
-        }
-        // A voice that was there before the first quiet moment only stands out after it.
-        self.started = self.started || self.loud >= 3 || self.lasted(WORD, least);
-        self.quiet >= PAUSE
-    }
-
-    /// The least level of a voice in the room of this moment.
-    fn least(&self) -> f32 {
-        (self.floor.unwrap_or_default() * 3.5).max(0.006)
-    }
-
-    /// Something was louder than this for so many frames in a row.
-    fn lasted(&self, frames: usize, least: f32) -> bool {
-        let loud = |levels: &[f32]| levels.iter().all(|level| *level > least);
-        self.levels.windows(frames).any(loud)
-    }
-
-    /// The frames since the first word, which follows the last long pause.
-    fn said(&self) -> usize {
-        let least = self.least();
-        let quiet = |level: &f32| *level <= least;
-        let mut pauses = self.levels.windows(PAUSE / FRAME);
-        let pause = pauses.rposition(|levels| levels.iter().all(quiet));
-        let rest = &self.levels[pause.unwrap_or(0)..];
-        rest.iter().skip_while(|level| quiet(level)).count()
-    }
-}
-
 /// 16 kHz mono samples as a WAV file of 16 bits.
 fn wav(samples: &[f32]) -> Vec<u8> {
     let size = samples.len() as u32 * 2;
@@ -873,89 +670,6 @@ fn wav(samples: &[f32]) -> Vec<u8> {
     file
 }
 
-/// The words of an answer without code, tables' rules, addresses and Markdown signs.
-fn speakable(text: &str) -> String {
-    let mut out = String::new();
-    let mut code = false;
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("```") {
-            // One line can hold both ends of the code.
-            code ^= !rest.contains("```");
-            continue;
-        }
-        if code || !line.contains(char::is_alphanumeric) {
-            continue;
-        }
-        let marks = ['#', '>', '•', '|', ' '];
-        let mut line = line.trim_start_matches(marks);
-        // The mark of a list has a space after it. In "-7" and "**-7**" it is a sign.
-        while let Some(rest) = line.strip_prefix("- ").or(line.strip_prefix("* ")) {
-            line = rest.trim_start_matches(marks);
-        }
-        // Between two spaces it multiplies.
-        let line = line.replace(" * ", " × ");
-        let mut chars = line.chars().peekable();
-        let mut plain = String::new();
-        while let Some(c) = chars.next() {
-            match c {
-                '*' | '`' | '[' => {}
-                '|' => plain.push(','),
-                // A link is read as its text.
-                ']' if chars.peek() == Some(&'(') => {
-                    chars.by_ref().find(|c| *c == ')');
-                }
-                ']' => {}
-                c => plain.push(c),
-            }
-        }
-        let words = plain.split_whitespace().filter(|w| !w.contains("://"));
-        let words = words.collect::<Vec<_>>().join(" ").replace(" ,", ",");
-        let words = words.trim_end_matches([',', ' ']);
-        if words.is_empty() {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(words);
-        // A pause between the items of a list.
-        if !words.ends_with(['.', '!', '?', ':', ';']) {
-            out.push('.');
-        }
-    }
-    out
-}
-
-/// A text in pieces that end with a sentence, or with a word when a sentence is very long.
-fn pieces(text: &str) -> Vec<String> {
-    let mut pieces = vec![String::new()];
-    let mut sentence = String::new();
-    let mut words = text.split_whitespace().peekable();
-    while let Some(word) = words.next() {
-        if !sentence.is_empty() {
-            sentence.push(' ');
-        }
-        // A word this long is no word, and the service refuses it.
-        sentence.extend(word.chars().take(PIECE));
-        let ends = word.ends_with(['.', '!', '?', ':', ';']);
-        if !ends && sentence.chars().count() < PIECE && words.peek().is_some() {
-            continue;
-        }
-        let last = pieces.last_mut().unwrap();
-        if last.is_empty() {
-            *last = std::mem::take(&mut sentence);
-        } else if last.chars().count() + sentence.chars().count() < PIECE {
-            last.push(' ');
-            last.push_str(&std::mem::take(&mut sentence));
-        } else {
-            pieces.push(std::mem::take(&mut sentence));
-        }
-    }
-    pieces.retain(|piece| !piece.is_empty());
-    pieces
-}
-
 /// The user only asks to end what runs now, maybe twice or with a small word, as in "stop it
 /// now". "Não pare" asks for the opposite.
 pub fn stops(text: &str) -> bool {
@@ -969,6 +683,11 @@ pub fn stops(text: &str) -> bool {
         && words
             .iter()
             .all(|word| among(END, word) || among(SMALL, word))
+}
+
+#[cfg(test)]
+pub fn test_profile(root: &Path) {
+    wake::Profile::enroll(root, &words(1)).unwrap();
 }
 
 /// Put a sentence in front of the microphone of a test: some noise, a voice and a pause.
@@ -1121,37 +840,6 @@ fn a_loud_moment_does_not_cut_a_sentence() -> Result<()> {
         assert!((said.len()..said.len() + 2 * RATE).contains(&sound.len()));
     }
     Ok(())
-}
-
-#[test]
-fn every_device_becomes_16_khz_mono() {
-    for (channels, rate) in [
-        (1, 16_000),
-        (2, 48_000),
-        (1, 44_100),
-        (2, 44_100),
-        (1, 8_000),
-    ] {
-        let mut resampler = Resampler::new(channels, rate);
-        let mut out = VecDeque::new();
-        // Two seconds in chunks that do not divide evenly.
-        let input = vec![0.5; 2 * rate * channels];
-        for chunk in input.chunks(512 * channels) {
-            resampler.feed(chunk, &mut out);
-        }
-        assert!(out.len().abs_diff(2 * RATE) <= 1, "{rate}: {}", out.len());
-        assert!(out.iter().all(|s| (s - 0.5).abs() < 1e-4));
-    }
-    let mut out = VecDeque::new();
-    Resampler::new(2, 48_000).feed(&[0., 2., 1., 3., 2., 4.], &mut out);
-    assert_eq!(out, [3.]);
-    // The microphone can be the second input. One that gets a bit louder does not take over.
-    let mut both = Resampler::new(2, RATE);
-    for first in [0., 0.6] {
-        out.clear();
-        both.feed(&[first, 0.5].repeat(4 * RATE), &mut out);
-        assert!(out.iter().all(|s| *s == 0.5), "{first}");
-    }
 }
 
 #[test]

@@ -1,0 +1,11 @@
+[package]
+name = "tacdb-winsec"
+version = "0.1.0-beta.0"
+edition = "2024"
+description = "Windows file identity and DACL inspection for TacDB bridge verification"
+publish = false
+
+[workspace]
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }

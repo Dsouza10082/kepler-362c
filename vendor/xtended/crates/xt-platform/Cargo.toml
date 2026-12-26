@@ -1,0 +1,17 @@
+[package]
+name = "xt-platform"
+description = "Private directories and file identity on Unix and Windows"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tacdb-winsec = { path = "../../sdk/winsec" }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
+
+# Own lints: the workspace forbids `unsafe`, and changing a DACL needs it (Windows only).
+[lints.rust]
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"

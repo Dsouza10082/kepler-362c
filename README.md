@@ -1,10 +1,32 @@
-# Kepler-362c
+<p align="center">
+  <img src="docs/logo.svg" alt="Kepler-362c logo: a small horned robot in dark armor with orange eyes" width="720">
+</p>
 
-An English-first Rust desktop agent for macOS and Windows, made with defensive security work in mind. Tell Kepler what you want in your own words, in English or Portuguese. It runs commands, edits files, reads the results and goes on by itself until the request is done. It also reviews selected screen regions, counts failed sign-ins in pasted logs, and remembers public GitHub documents and snapshots of local projects. You can type or speak. Kepler uses the Xtended session runtime and a local knowledge store.
+# Kepler-362c — AI Agent for Cybersecurity Research and Defense
 
-The sections below describe the macOS app. [Windows](#windows) lists what differs there and how to build it.
+Kepler is an AI-powered agent designed for educational purposes, cybersecurity research, and professional development within controlled and authorized environments.
+
+Its use of uncensored AI is intended to empower qualified professionals to make informed and responsible decisions. Its defensive capabilities enable autonomous threat assessment and decision-making, with a strong focus on system integrity, privacy, and local data protection.
+
+All testing must be conducted exclusively in controlled and authorized environments.
+
+## ⚠️ Disclaimer and Responsible Use
+
+Kepler is intended solely for education, research, and defensive cybersecurity. The author assumes no responsibility for any misuse, damage, or unauthorized activity resulting from the use of this software.
+
+Do not use Kepler to cause harm, compromise systems, or gain unauthorized access. This is an explicit warning.
+
+Always exercise sound judgment, professional ethics, and respect for applicable laws.
+
+[Full disclaimer](DISCLAIMER.md) · [Responsible use policy](POLICY.md)
+
+## Contribute
+
+Start with the [independent privacy crate](crates/kepler-privacy). Its tests use public dependencies and need no inference account. The [Xtended runtime](vendor/xtended) is included in this checkout. Only the full desktop build needs the separate Go storage source. [Contributor guide](CONTRIBUTING.md) · [AGPL-3.0 license](LICENSE)
 
 ## Start
+
+The sections below describe the macOS app. [Windows](#windows) lists what differs there and how to build it.
 
 Open `~/Applications/Kepler-362c.app` on macOS 13 or later. Run one copy at a time. The first launch initializes the local databases and indexes. The floating mascot is the only window at login. There is no separate Dock or menu bar icon.
 
@@ -51,7 +73,9 @@ Kepler works with your permissions and does not ask before each step.
 - **Long work** is fine. One command can take 30 minutes and one request six hours, with up to 60 rounds of steps. A program that listens for connections and stays quiet for 45 seconds counts as a server, so Kepler stops it and starts it again in the background, where it keeps running after the answer. Tests and sign-ins get five minutes.
 - **Searches** use Spotlight first, because it answers at once. When the model searches the whole disk or home folder instead and finds nothing for 45 seconds, Kepler stops it once and points it to Spotlight. A search that you typed yourself runs to its end.
 
-If Kepler closes in the middle of a request, nothing runs again when it opens. The answer keeps the steps that ran.
+Kepler saves a recovery record before a file change and replaces it atomically when the result is available. If it cannot save the record it reports the error and stops the batch. Reopening the app never replays an interrupted action. Check the file if a step has no recorded outcome.
+
+**Stop** prevents pending calls in the same response from starting. It cannot roll back a completed change. A response that reaches its token limit cannot run any of its proposed tools, even if the arguments look complete.
 
 ### The one question it asks
 
@@ -113,13 +137,14 @@ Open Settings for the options under **Voice**.
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| **I speak** | Portuguese when it is one of the languages of the Mac, English otherwise | The language of requests and of the voice that reads. The service cannot tell it from the sound, and with the wrong one it returns a translation or other words. |
+| **I speak** | English | The language of requests and of the voice that reads. The service cannot tell it from the sound, and with the wrong one it returns a translation or other words. |
 | **Read the answers to spoken requests aloud** | On | Reads the text after the last step, without code. The answer to a typed message is silent. |
 | **Listen for “Kepler”** | Off | Keeps the microphone open. “Kepler, how much disk space is free?” sends the request, and “Kepler” alone waits for it. In Portuguese the service rarely recognizes the name for now, so use the microphone or the shortcut. |
 
 - macOS asks for the microphone the first time. If you declined, allow Kepler under **Privacy & Security → Microphone**. Settings has a link to it.
-- The recording goes to the remote service as soon as you stop talking, and its text becomes your message. Check in the chat what it understood, above all in Portuguese, where the service still gets many words wrong. The question before an action that cannot be undone still needs a click, even when you said the exact command.
-- While **Listen for “Kepler”** is on, every sentence said near the Mac goes to the service, also the ones that are not for Kepler. Anyone near it can ask Kepler for something, and a video can too. Kepler does not listen while it works, while it speaks or while the screen is locked, and it writes no recording to disk. An open microphone also keeps the Mac from going to sleep by itself.
+- When you use the microphone button or shortcut, the recording goes to the remote service after you stop talking, and its text becomes your message. Check in the chat what it understood, above all in Portuguese, where the service still gets many words wrong. The question before an action that cannot be undone still needs a click, even when you said the exact command.
+- For hands-free use, go to **Settings → Voice → Record name sample**, say “Kepler” once and pause. This calibration stays local. Only a normalized acoustic profile is saved. Then enable **Listen for “Kepler”**. Existing users also need a sample before resuming hands-free listening. **Forget name sample** deletes the profile and disables listening.
+- While enabled, the device compares the beginning of each utterance with the saved profile. A possible match sends the whole utterance to the remote service for a second name check and transcription. False matches can send unrelated speech. A match does not establish who spoke. Leave this option off around private conversations. Locking the screen or losing session status suspends listening.
 - During a request, the microphone adds a message to the queue. Say only “stop” or “pare” to end the request instead. **Silence**, a new message or the microphone ends the reading. In the panel, Escape or **Cancel** discards what you are saying.
 - A request can take up to 57 seconds, and one that starts with the name 15 seconds. A longer one does not start, because its end would be missing. Kepler cannot tell your voice from others. While somebody else talks or a video plays, no pause ends the request, so choose the microphone again to send it.
 - With an empty editor, the microphone in the panel also sends the attachment or the screen preview that is in sight when you choose it. The shortcut and the name never do.
@@ -137,7 +162,7 @@ You can also press **Control + Shift + Command + 4**, drag over an area, then ch
 - The client discovers the first available model and its context size from `/models` on the fixed HTTPS service and streams `/chat/completions` with native tool calls. The connection test also queries `/chat/status`. A busy service or a lost connection is tried again up to three times.
 - A request sends the persona, training items and tool definitions, the message, the date, and the paths of the home and current folders. It adds up to eight recent exchanges with a short note of the steps they ran, excerpts of the selected reference, and the commands, results and file contents of the current request. Everything is cut to fit the context size of the model. Older output goes first. A long message is also a temporary file while the request runs, so Kepler can read again what was cut. Screen and Talk share the multipart fields `request` and `file` for screenshots and attachments.
 - `src/voice.rs` records the default input device as 16 kHz mono and finds the start and the end of the speech on this Mac. `/audio/transcriptions` returns the text, and with `wake_word` also the request after the name. `/audio/speech` returns the answer as WAV, in pieces of about 400 characters.
-- Command output hides known key formats and assignments such as `API_KEY=` as `[redacted]` before it is saved or sent. This is a filter, not a guarantee. Kepler refuses a command or an edit that only copies this mark, so it cannot replace the real value. The app's own key is never passed to a command.
+- Kepler filters recognized credentials from tool arguments, output, diffs, prompts and history summaries. Disk edits and undo copies retain their real values. The filter cannot recognize every secret. Existing records on disk are not rewritten. Never paste secrets into the chat or share sensitive attachments.
 - `xt-storage` initializes and opens the knowledge and sessions databases in `~/Library/Application Support/Kepler/kepler-362c/`. It verifies the embedded bridge by SHA-256. Keep both database files and their WAL directories together. The app uses OS permissions for local access. Chats include the output of commands, and data is stored without application-level encryption.
 - Missing persona, training and tool entries are sealed and activated through the Xtended revision API. A tool whose metadata has `"enabled": false` is not offered to the model. GitHub and local project learning use the originating session event, `LearningDraft`, `KnowledgeMutation::CreateLearning` and the durable outbox. A sealed, tool-free skill revision makes the document selectable. The confirmation reads “I saved revision 1 in my knowledge.” Identical content reuses the active revision. Changes move the active pointer with a revision check. The selected ID and UI preferences use TacSetting.
 - The supplied PNG atlas, JSON timing and seven WAVs are embedded. The Rust client reads all 112 frames and plays one cue per state transition. Settings provides manual previews, mute, volume and reduced motion. The supplied web and Tauri examples remain reference assets.
@@ -146,21 +171,27 @@ You can also press **Control + Shift + Command + 4**, drag over an area, then ch
 
 Use Rust 1.100, Go 1.27.4 and Xcode Command Line Tools. The desktop app and packaging code are Rust. The ScreenCaptureKit dependency builds its native bridge using the Swift toolchain in the Command Line Tools. The upstream database engine is a Go executable built by `build.rs` and embedded as a separate bridge. No source checkout or Go installation is needed to launch the packaged app.
 
-The tested checkout layout uses the following paths relative to this project.
+The Rust runtime ships with Kepler. Cargo uses only local and registry packages. The storage engine uses a separate checkout.
 
 | Dependency | Checkout | Revision tested |
 | --- | --- | --- |
-| Xtended Agent | `../../TACFLOW/xtended_agent` | `0a81d6b44b3d34d28f951572aa49b600d2a713e7` |
+| Xtended Agent | `vendor/xtended` | `0a81d6b44b3d34d28f951572aa49b600d2a713e7` |
 | Storage engine | `KEPLER_STORAGE_REPO` or the adjacent checkout selected by `build.rs` | `6799ca7e22e4d33ef46e9e88424d1ccac8623a47` |
 
-Xtended Agent needs this revision or a later one, on macOS too. Keep Cargo.lock. It retains the upstream SDK's exact dependency versions. The local checkout determines which storage sources are compiled. Builds never pull or edit those repositories.
+Keep both lockfiles. The runtime origin is recorded in `vendor/xtended/REVISION`. The macOS storage revision is in `scripts/storage-revision`. For an isolated copy of the engine, run the following command with a local clone containing that revision. The default source is `../../TACFLOW/tac-db`.
+
+```sh
+export KEPLER_STORAGE_REPO="$(scripts/prepare-macos.sh /path/to/storage-clone)"
+```
+
+**Settings** and `kepler-362c --version` show the Cargo version, Git commit count and revision. Use a full checkout for release builds. The macOS package reads its metadata directly from the compiled executable. A dirty suffix indicates local changes detected during compilation.
 
 On a new Mac, choose a code signing identity with a private key in your login keychain. Run `security find-identity -p codesigning` and set `KEPLER_SIGN_IDENTITY` to its full 40-character certificate fingerprint for the first package. Subsequent builds reuse the public fingerprint in `~/Library/Application Support/Kepler/Signing/identity.sha1`. The private key stays in Keychain. Keep both across updates. A missing key, a conflicting override or an ad hoc identity stops packaging before the previous app is replaced.
 
 ```sh
 cargo fmt --check
-cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked
+cargo clippy --workspace --locked --all-targets -- -D warnings
+cargo test --workspace --locked
 cargo build --release --locked
 rustc --edition 2024 packaging/macos.rs -o target/package
 target/package
@@ -216,10 +247,7 @@ The agent and Voice came to Windows from a Mac. There the Windows code compiles 
 
 ### Build on Windows
 
-Use Rust 1.100.0 for `x86_64-pc-windows-gnu`, MinGW-w64 and Go 1.27.4. Visual Studio Build Tools are not needed. Windows needs these two folders.
-
-1. `..\..\TACFLOW\xtended_agent` on `main` at `0a81d6b` or later, which added Windows support to `xt-storage` and `xt-runtime`.
-2. `..\..\TACFLOW\tac-db` created from the Xtended Windows engine tree and patches.
+Use Rust 1.100.0 for `x86_64-pc-windows-gnu`, MinGW-w64 and Go 1.27.4. Visual Studio Build Tools are not needed. The preparation script needs a storage clone with the full history. It exports the pinned tree, applies the included Windows patch and creates `..\..\TACFLOW\tac-db`. It refuses to overwrite an existing destination. No Xtended checkout is needed.
 
 ```powershell
 .\scripts\prepare-windows.ps1 -TacdbRepo <tacdb clone>
@@ -230,3 +258,14 @@ cargo +1.100.0-x86_64-pc-windows-gnu test --workspace --locked
 `packaging\windows.ps1` builds the release, copies it to `%LOCALAPPDATA%\Programs\Kepler-362c` and creates the shortcut. The executable is not signed.
 
 The tests run real commands in temporary folders. `cargo +1.100.0-x86_64-pc-windows-gnu test -p kepler-win --locked -- --ignored` also moves one small file to your Recycle Bin. `kepler-362c.exe --check` and `kepler-362c.exe --smoke-test` work as on macOS.
+
+## License
+
+Copyright (C) 2026 Dsouza10082
+
+Kepler-362c is free software under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`), without any warranty. You may use, study, change and share it. Whoever shares a changed version, or lets others use one over a network, has to offer them its source code under the same license. Versions that were published under the MIT license stay available under it.
+
+Two folders hold the work of other projects, under their own licenses:
+
+- [vendor/xtended](vendor/xtended): libraries of Tacflow, [MIT](vendor/xtended/sdk/LICENSE).
+- [internal/tools/artex-kepler](internal/tools/artex-kepler): a copy of [ARTEX](https://github.com/BaaRai/ARTEX) at commit c145855, by BaaRai and contributors, [AGPL-3.0](internal/tools/artex-kepler/LICENSE). Its [web template](internal/tools/artex-kepler/web/LICENSE) and its [data from MITRE and OWASP](internal/tools/artex-kepler/knowledge/NOTICE) have licenses of their own. Kepler does not build or run it.

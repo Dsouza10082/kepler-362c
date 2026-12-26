@@ -1,7 +1,61 @@
 use sha2::{Digest, Sha256};
 use std::{env, fs, path::PathBuf, process::Command};
 
+fn git(args: &[&str]) -> Option<String> {
+    let output = Command::new("git").args(args).output().ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+fn version() {
+    // Track the active branch as well as HEAD, including linked worktrees.
+    for file in [
+        "src",
+        "windows/src",
+        "vendor/xtended",
+        "crates/kepler-privacy/src",
+        "Cargo.toml",
+        "Cargo.lock",
+        "packaging/Info.plist",
+        "scripts/storage-revision",
+    ] {
+        println!("cargo:rerun-if-changed={file}");
+    }
+    let head = git(&["symbolic-ref", "-q", "HEAD"]);
+    for name in std::iter::once("HEAD").chain(head.as_deref()) {
+        if let Some(path) = git(&["rev-parse", "--git-path", name]) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+    let mut revision =
+        git(&["rev-parse", "--short=12", "HEAD"]).unwrap_or_else(|| "unknown".into());
+    if git(&[
+        "status",
+        "--porcelain",
+        "--untracked-files=normal",
+        "--",
+        "src",
+        "windows",
+        "vendor/xtended",
+        "crates",
+        "build.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "packaging",
+    ])
+    .is_some_and(|s| !s.is_empty())
+    {
+        revision.push_str("-dirty");
+    }
+    let number = git(&["rev-list", "--count", "HEAD"]).unwrap_or_else(|| "1".into());
+    println!("cargo:rustc-env=KEPLER_REVISION={revision}");
+    println!("cargo:rustc-env=KEPLER_BUILD={number}");
+}
+
 fn main() {
+    version();
     if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "macos") {
         link_swift();
     }
@@ -12,11 +66,29 @@ fn main() {
         .unwrap_or_else(|| "../../TACFLOW/tac-db".into())
         .canonicalize()
         .expect("Set KEPLER_STORAGE_REPO to the storage engine checkout");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") && repo.join(".git").exists() {
+        let expected = include_str!("scripts/storage-revision").trim();
+        let actual = Command::new("git")
+            .current_dir(&repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("Git is required to verify the storage checkout");
+        if !actual.status.success() || String::from_utf8_lossy(&actual.stdout).trim() != expected {
+            if env::var_os("KEPLER_STORAGE_REPO").is_none() {
+                panic!(
+                    "Storage checkout differs from {expected}. Set KEPLER_STORAGE_REPO to an explicit checkout or run scripts/prepare-macos.sh."
+                );
+            }
+            println!("cargo:warning=Using custom storage checkout instead of {expected}");
+        }
+    }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("kepler-storage");
     let inputs = Command::new("go")
+        .env("GOWORK", "off")
         .current_dir(&repo)
         .args([
             "list",
+            "-mod=readonly",
             "-deps",
             "-f",
             "{{if .Module}}{{if .Module.Main}}{{.Dir}}{{end}}{{end}}",
@@ -47,10 +119,15 @@ fn main() {
         }
     }
     let mut build = Command::new("go");
-    build.current_dir(repo).args(["build", "-trimpath"]);
+    build.current_dir(repo).env("GOWORK", "off").args([
+        "build",
+        "-trimpath",
+        "-mod=readonly",
+        "-buildvcs=false",
+    ]);
     if env::var_os("CARGO_CFG_WINDOWS").is_some() {
         // A static engine with no C toolchain, without version stamps from a parent checkout.
-        build.env("CGO_ENABLED", "0").arg("-buildvcs=false");
+        build.env("CGO_ENABLED", "0");
     }
     assert!(
         build

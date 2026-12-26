@@ -1,0 +1,138 @@
+diff --git a/cmd/tacdb/bridge_stdio_other.go b/cmd/tacdb/bridge_stdio_other.go
+index 7d30687..779efe2 100644
+--- a/cmd/tacdb/bridge_stdio_other.go
++++ b/cmd/tacdb/bridge_stdio_other.go
+@@ -1 +1 @@
+-//go:build !linux && !darwin
++//go:build !linux && !darwin && !windows
+diff --git a/cmd/tacdb/bridge_stdio_windows.go b/cmd/tacdb/bridge_stdio_windows.go
+new file mode 100644
+index 0000000..378d711
+--- /dev/null
++++ b/cmd/tacdb/bridge_stdio_windows.go
+@@ -0,0 +1,51 @@
++//go:build windows
++
++package main
++
++import (
++	"os"
++
++	"golang.org/x/sys/windows"
++)
++
++// isolateBridgeStdout keeps the original stdout exclusively for protocol frames.
++// STD_OUTPUT_HANDLE is pointed at stderr so raw writes and os.Stdout land
++// there. The protocol copy is not inheritable, so child processes never get it.
++func isolateBridgeStdout() (*os.File, error) {
++	stdout, err := windows.GetStdHandle(windows.STD_OUTPUT_HANDLE)
++	if err != nil {
++		return nil, os.NewSyscallError("GetStdHandle", err)
++	}
++	stderr, err := windows.GetStdHandle(windows.STD_ERROR_HANDLE)
++	if err != nil {
++		return nil, os.NewSyscallError("GetStdHandle", err)
++	}
++	if stdout == 0 || stdout == windows.InvalidHandle || stderr == 0 || stderr == windows.InvalidHandle {
++		return nil, os.NewSyscallError("GetStdHandle", windows.ERROR_INVALID_HANDLE)
++	}
++	// A closed or invalid stderr must fail before anything is duplicated.
++	if _, err := windows.GetFileType(stderr); err != nil {
++		return nil, os.NewSyscallError("GetFileType", err)
++	}
++	var dup windows.Handle
++	process := windows.CurrentProcess()
++	if err := windows.DuplicateHandle(process, stdout, process, &dup, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
++		return nil, os.NewSyscallError("DuplicateHandle", err)
++	}
++	if err := windows.SetStdHandle(windows.STD_OUTPUT_HANDLE, stderr); err != nil {
++		_ = windows.CloseHandle(dup)
++		return nil, os.NewSyscallError("SetStdHandle", err)
++	}
++	// Release the original *os.File now, before any protocol I/O: otherwise its
++	// finalizer would later call CancelIoEx on the shared file object and could
++	// abort an in-flight protocol write. Closing it also drops the inheritable
++	// original. (Do not CloseHandle raw: os.File would close it a second time.)
++	previous := os.Stdout
++	os.Stdout = os.Stderr
++	_ = previous.Close()
++	// Defense in depth: stdin is also not inherited by child processes.
++	if stdin, err := windows.GetStdHandle(windows.STD_INPUT_HANDLE); err == nil && stdin != 0 && stdin != windows.InvalidHandle {
++		_ = windows.SetHandleInformation(stdin, windows.HANDLE_FLAG_INHERIT, 0)
++	}
++	return os.NewFile(uintptr(dup), "bridge-protocol-stdout"), nil
++}
+diff --git a/internal/bridge/data_pilot_stdio_other.go b/internal/bridge/data_pilot_stdio_other.go
+index cd2ea56..e779184 100644
+--- a/internal/bridge/data_pilot_stdio_other.go
++++ b/internal/bridge/data_pilot_stdio_other.go
+@@ -1 +1 @@
+-//go:build !linux && !darwin
++//go:build !linux && !darwin && !windows
+diff --git a/internal/bridge/data_pilot_stdio_windows.go b/internal/bridge/data_pilot_stdio_windows.go
+new file mode 100644
+index 0000000..e7a4723
+--- /dev/null
++++ b/internal/bridge/data_pilot_stdio_windows.go
+@@ -0,0 +1,61 @@
++//go:build windows
++
++package bridge
++
++import (
++	"io"
++	"os"
++
++	"golang.org/x/sys/windows"
++)
++
++// A pipe inherited as os.Stdin or os.Stdout is a blocking synchronous handle:
++// closing it does not wake a pending ReadFile or WriteFile. The cleanup
++// cancels the pending I/O on a private non-inheritable duplicate first.
++func prepareDataPilotPipes(in io.Reader, out io.Writer) (io.Reader, io.Writer, func(), error) {
++	r, err := duplicateDataPilotPipe(in)
++	if err != nil {
++		return nil, nil, nil, err
++	}
++	w, err := duplicateDataPilotPipe(out)
++	closePipes := func() {
++		for _, f := range []*os.File{r, w} {
++			if f != nil {
++				_ = windows.CancelIoEx(windows.Handle(f.Fd()), nil)
++				_ = f.Close()
++			}
++		}
++	}
++	if err != nil {
++		closePipes()
++		return nil, nil, nil, err
++	}
++	if r != nil {
++		in = r
++	}
++	if w != nil {
++		out = w
++	}
++	return in, out, closePipes, nil
++}
++
++func duplicateDataPilotPipe(stream any) (*os.File, error) {
++	file, ok := stream.(*os.File)
++	if !ok || file == nil {
++		return nil, nil
++	}
++	handle := windows.Handle(file.Fd())
++	kind, err := windows.GetFileType(handle)
++	if err != nil {
++		return nil, err
++	}
++	if kind != windows.FILE_TYPE_PIPE {
++		return nil, nil
++	}
++	var dup windows.Handle
++	process := windows.CurrentProcess()
++	if err := windows.DuplicateHandle(process, handle, process, &dup, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
++		return nil, err
++	}
++	return os.NewFile(uintptr(dup), file.Name()), nil
++}

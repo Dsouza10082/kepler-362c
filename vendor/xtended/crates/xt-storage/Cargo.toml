@@ -1,0 +1,27 @@
+[package]
+name = "xt-storage"
+description = "The two tacdb databases of an xtended agent: actors, Cypher catalog, outbox bridge, init, open and pair backup"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Test-only catalog operations (module `harness`): FTS data, semantics, duplicate planting.
+harness = []
+# Crash points of the outbox bridge (index §4.1).
+failpoints = ["xt-failpoint/enabled"]
+
+[dependencies]
+hex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tacdb = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+xt-domain = { workspace = true }
+xt-failpoint = { workspace = true }
+xt-platform = { workspace = true }

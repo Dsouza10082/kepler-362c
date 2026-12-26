@@ -1,0 +1,26 @@
+[package]
+name = "xt-runtime"
+description = "The xtended session loop: actors, persistence, wake-ups, effects and sim tools"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Turns `xt_failpoint::hit` into a real abort point (plan 06 kill tests).
+failpoints = ["xt-failpoint/enabled"]
+
+[dependencies]
+xt-domain = { workspace = true }
+xt-failpoint = { workspace = true }
+xt-platform = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }

@@ -34,7 +34,7 @@ fn block(name: &str, body: &str) -> String {
 
 /// Written before the step starts. The result follows it.
 pub fn call(kind: &str, body: &str) -> String {
-    block(kind, body)
+    block(kind, &crate::privacy::redact(body))
 }
 
 pub fn result(outcome: &Outcome) -> String {
@@ -127,7 +127,11 @@ pub fn note(answer: &str) -> Option<String> {
                     "run" => step.body,
                     _ => step.body.lines().next().unwrap_or_default(),
                 };
-                Some(format!("{} `{}` ({status})", step.kind, cut(body, 160)))
+                Some(format!(
+                    "{} `{}` ({status})",
+                    step.kind,
+                    cut(&crate::privacy::redact(body), 160)
+                ))
             }
             Part::Text(_) => None,
         })

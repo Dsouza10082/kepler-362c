@@ -1,0 +1,99 @@
+name: Quality
+on:
+  push:
+    branches: [main, 'codex/**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  privacy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: crates/kepler-privacy
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+      - run: cargo +1.100.0 fmt --check
+      - run: cargo +1.100.0 clippy --locked --all-targets -- -D warnings
+      - run: cargo +1.100.0 test --locked
+
+  runtime:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - run: cargo +1.100.0 check --locked -p xt-domain -p xt-model -p xt-storage -p xt-platform -p xt-runtime -p xt-failpoint
+
+  desktop:
+    # Private checkouts are never exposed to code from a fork.
+    if: vars.KEPLER_FULL_CI == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            toolchain: '1.100.0'
+          - os: windows-latest
+            toolchain: '1.100.0-x86_64-pc-windows-gnu'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: projects/pessoal/kepler-362c
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          path: projects/pessoal/kepler-362c
+      - name: Read pinned storage revision
+        id: pins
+        run: |
+          db=$(tr -d '\r\n' < scripts/storage-revision)
+          [[ "$db" =~ ^[0-9a-f]{40}$ ]]
+          echo "db=$db" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: TacFlow/tacdb
+          ref: ${{ steps.pins.outputs.db }}
+          path: projects/TACFLOW/storage-source
+          token: ${{ secrets.KEPLER_DEPENDENCIES_READ || github.token }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.4'
+          cache: false
+      - name: Prepare Windows dependencies
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./scripts/prepare-windows.ps1 -TacdbRepo ../../TACFLOW/storage-source
+          "C:\mingw64\bin" >> $env:GITHUB_PATH
+      - name: Prepare macOS dependencies
+        if: runner.os == 'macOS'
+        run: echo "KEPLER_STORAGE_REPO=$(cd ../../TACFLOW/storage-source && pwd)" >> "$GITHUB_ENV"
+      - name: Install Rust and fetch locked dependencies
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          cargo fetch --locked
+      - name: Format and lint
+        run: |
+          cargo fmt --check
+          rustfmt --edition 2024 --check packaging/macos.rs
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test without live inference
+        run: cargo test --locked --workspace
