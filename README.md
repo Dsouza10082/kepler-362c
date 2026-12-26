@@ -1,14 +1,32 @@
-# Kepler-362c
+<p align="center">
+  <img src="docs/logo.svg" alt="Kepler-362c logo: a small horned robot in dark armor with orange eyes" width="720">
+</p>
 
-An English-first Rust desktop agent for macOS and Windows, made with defensive security work in mind. Tell Kepler what you want in your own words, in English or Portuguese. It runs commands, edits files, reads the results and goes on by itself until the request is done. It also reviews selected screen regions, counts failed sign-ins in pasted logs, and remembers public GitHub documents and snapshots of local projects. You can type or speak. Kepler uses the Xtended session runtime and a local knowledge store.
+# Kepler-362c — AI Agent for Cybersecurity Research and Defense
 
-The sections below describe the macOS app. [Windows](#windows) lists what differs there and how to build it.
+Kepler is an AI-powered agent designed for educational purposes, cybersecurity research, and professional development within controlled and authorized environments.
+
+Its use of uncensored AI is intended to empower qualified professionals to make informed and responsible decisions. Its defensive capabilities enable autonomous threat assessment and decision-making, with a strong focus on system integrity, privacy, and local data protection.
+
+All testing must be conducted exclusively in controlled and authorized environments.
+
+## ⚠️ Disclaimer and Responsible Use
+
+Kepler is intended solely for education, research, and defensive cybersecurity. The author assumes no responsibility for any misuse, damage, or unauthorized activity resulting from the use of this software.
+
+Do not use Kepler to cause harm, compromise systems, or gain unauthorized access. This is an explicit warning.
+
+Always exercise sound judgment, professional ethics, and respect for applicable laws.
+
+[Full disclaimer](DISCLAIMER.md) · [Responsible use policy](POLICY.md)
 
 ## Contribute
 
 Start with the [independent privacy crate](crates/kepler-privacy). Its tests use public dependencies and need no inference account. The [Xtended runtime](vendor/xtended) is included in this checkout. Only the full desktop build needs the separate Go storage source. [Contributor guide](CONTRIBUTING.md) · [MIT license](LICENSE)
 
 ## Start
+
+The sections below describe the macOS app. [Windows](#windows) lists what differs there and how to build it.
 
 Open `~/Applications/Kepler-362c.app` on macOS 13 or later. Run one copy at a time. The first launch initializes the local databases and indexes. The floating mascot is the only window at login. There is no separate Dock or menu bar icon.
 
