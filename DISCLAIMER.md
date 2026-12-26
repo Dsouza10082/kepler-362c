@@ -16,4 +16,4 @@ The author assumes no responsibility for any misuse of this software, or for dam
 - The question before an action that cannot be undone catches common forms. It is not a sandbox. [See what it covers](README.md#the-one-question-it-asks).
 - The AI is uncensored and can be wrong. Its answers and findings do not replace the judgment of a qualified person.
 
-Kepler is provided "as is", without warranty of any kind, under the [MIT license](LICENSE).
+Kepler is provided "as is", without warranty of any kind, under the [AGPL-3.0 license](LICENSE).

@@ -22,7 +22,7 @@ Always exercise sound judgment, professional ethics, and respect for applicable 
 
 ## Contribute
 
-Start with the [independent privacy crate](crates/kepler-privacy). Its tests use public dependencies and need no inference account. The [Xtended runtime](vendor/xtended) is included in this checkout. Only the full desktop build needs the separate Go storage source. [Contributor guide](CONTRIBUTING.md) · [MIT license](LICENSE)
+Start with the [independent privacy crate](crates/kepler-privacy). Its tests use public dependencies and need no inference account. The [Xtended runtime](vendor/xtended) is included in this checkout. Only the full desktop build needs the separate Go storage source. [Contributor guide](CONTRIBUTING.md) · [AGPL-3.0 license](LICENSE)
 
 ## Start
 
@@ -258,3 +258,14 @@ cargo +1.100.0-x86_64-pc-windows-gnu test --workspace --locked
 `packaging\windows.ps1` builds the release, copies it to `%LOCALAPPDATA%\Programs\Kepler-362c` and creates the shortcut. The executable is not signed.
 
 The tests run real commands in temporary folders. `cargo +1.100.0-x86_64-pc-windows-gnu test -p kepler-win --locked -- --ignored` also moves one small file to your Recycle Bin. `kepler-362c.exe --check` and `kepler-362c.exe --smoke-test` work as on macOS.
+
+## License
+
+Copyright (C) 2026 Dsouza10082
+
+Kepler-362c is free software under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`), without any warranty. You may use, study, change and share it. Whoever shares a changed version, or lets others use one over a network, has to offer them its source code under the same license. Versions that were published under the MIT license stay available under it.
+
+Two folders hold the work of other projects, under their own licenses:
+
+- [vendor/xtended](vendor/xtended): libraries of Tacflow, [MIT](vendor/xtended/sdk/LICENSE).
+- [internal/tools/artex-kepler](internal/tools/artex-kepler): a copy of [ARTEX](https://github.com/BaaRai/ARTEX) at commit c145855, by BaaRai and contributors, [AGPL-3.0](internal/tools/artex-kepler/LICENSE). Its [web template](internal/tools/artex-kepler/web/LICENSE) and its [data from MITRE and OWASP](internal/tools/artex-kepler/knowledge/NOTICE) have licenses of their own. Kepler does not build or run it.
